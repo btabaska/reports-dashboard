@@ -1,22 +1,22 @@
 {
-  "generated_at": "2026-12-16T04:46:27.470775Z",
-  "last_success_at": "2026-12-16T04:46:27.470775Z",
-  "duration_s": 268.7,
+  "generated_at": "2026-12-16T18:08:24.335602Z",
+  "last_success_at": "2026-12-16T18:08:24.335602Z",
+  "duration_s": 395.3,
   "snapshot_date": "2026-12-16",
   "snapshot_count": 46,
   "first_snapshot": "2026-10-07",
-  "graphql_calls": 106,
-  "graphql_cost": 208,
-  "rate_remaining": 4939,
-  "items": 2426,
-  "prs": 629,
-  "history_events": 13348,
-  "timeline_items": 2377,
+  "graphql_calls": 164,
+  "graphql_cost": 266,
+  "rate_remaining": 4943,
+  "items": 2435,
+  "prs": 636,
+  "history_events": 13395,
+  "timeline_items": 2386,
   "warnings": [
     "project 13: items from repos not in settings (PRs there are not synced): ['HHS/grants-product-and-delivery', 'HHS/simpler-grants-protocol']",
     "project 84: items from repos not in settings (PRs there are not synced): ['HHS/simpler-grants-gov']"
   ],
   "repository": "btabaska/reports-dashboard",
-  "run_id": "49720299797",
+  "run_id": "49866494042",
   "schema_version": 1
 }
