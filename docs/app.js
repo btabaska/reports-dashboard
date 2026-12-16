@@ -676,7 +676,7 @@
             <li><b>Reviews given</b>: reviews submitted on PRs they did not author, each submission counted. <b>Review turnaround</b>: from a request addressed to them personally until their first review after it, counting working days only; one sample per answered request. Team requests can't be attributed. PRs opened by bots (renovate, github-actions, dependabot) are left out of turnaround and of "waiting on their review" — their requests are automatic — but a review given on one still counts.</li>
             <li><b>Team totals</b> count each item once. Per-person numbers credit every assignee in full, so they add up to more than the team total when work is shared.</li>
             <li><b>Quiet</b>: no PRs opened/merged, reviews submitted, or status changes on their items in the last N working days (as of the last sync). Comments and commits are not synced, so a quiet flag is a prompt to look, not a verdict.</li>
-            <li><b>Not included</b>, by design: commit counts, lines of code, PRs in repositories that are not in settings, work outside projects 13 and 84.</li>
+            <li><b>Not included</b>, by design: commit counts, lines of code, PRs in repositories that are not in settings, work outside the project board${(state.settings.projects || []).length === 1 ? ` (HHS Project ${esc(state.settings.projects[0].number)})` : "s listed in settings"}.</li>
           </ul>
         </details>
       </div>`;

@@ -9,12 +9,6 @@
       "name": "Simpler Grants.gov Product",
       "canonical_sprints": true,
       "repos": ["HHS/simpler-grants-gov"]
-    },
-    {
-      "number": 84,
-      "name": "Smarter Grants Management",
-      "canonical_sprints": false,
-      "repos": ["HHS/smarter-grants-management"]
     }
   ],
   "fields": {

@@ -23,6 +23,33 @@ from fake_github import FakeGitHub, TODAY, DEMO_ROSTER  # noqa: E402
 
 REAL_GITHUB = sync.GitHub
 
+# config/settings.json tracks one board. The sync can still follow a second one whose iterations are
+# named differently and are mapped onto the canonical sprints; this fixture keeps that path tested.
+SECOND_BOARD = {"number": 84, "name": "Second board (test fixture)", "canonical_sprints": False,
+                "repos": ["HHS/second-board-fixture"]}
+
+
+def fabricate_yesterday(workdir: Path, latest: dict) -> tuple[dict, dict, dict]:
+    """Write a snapshot for the day before with a few differences, and pretend the last sync was then."""
+    items = latest["items"]
+    today = latest["meta"]["snapshot_date"]
+    yesterday = (dt.date.fromisoformat(today) - dt.timedelta(days=1)).isoformat()
+    snap = json.loads((workdir / "data" / "snapshots" / f"{today}.json").read_text())
+    moved = next(i for i in items if i["sprint"] and i["sprint"]["key"] == "7.3" and i["project"] == 13)
+    snap["items"][moved["id"]]["sp"] = "7.2"                       # was in 7.2 yesterday -> carried over today
+    repointed = next(i for i in items if i["points"] and i["id"] != moved["id"])
+    snap["items"][repointed["id"]]["p"] = (repointed["points"] or 0) + 1
+    restatus = next(i for i in items if i["status"] == "Done" and i["id"] not in (moved["id"], repointed["id"]))
+    snap["items"][restatus["id"]]["s"] = "In Review"              # covered by timeline -> must NOT produce a snapshot event
+    snap["date"] = yesterday
+    snap["at"] = f"{yesterday}T10:00:00Z"
+    (workdir / "data" / "snapshots" / f"{yesterday}.json").write_text(json.dumps(snap))
+    # pretend the last success was yesterday so the incremental path is exercised
+    meta_prev = json.loads((workdir / "data" / "latest.json").read_text())
+    meta_prev["meta"]["last_success_at"] = f"{yesterday}T10:00:00Z"
+    (workdir / "data" / "latest.json").write_text(json.dumps(meta_prev))
+    return moved, repointed, restatus
+
 
 def run_sync(workdir: Path, fake: FakeGitHub, *extra: str) -> dict:
     sync.GitHub = lambda token: fake  # type: ignore[assignment]
@@ -46,7 +73,9 @@ def main() -> None:
     write_demo = "--write-demo" in sys.argv
     tmp = Path(tempfile.mkdtemp(prefix="dash-test-"))
     (tmp / "config").mkdir()
-    shutil.copy(ROOT / "config" / "settings.json", tmp / "config" / "settings.json")
+    real_settings = json.loads((ROOT / "config" / "settings.json").read_text())
+    two_boards = dict(real_settings, projects=[p for p in real_settings["projects"] if p["number"] != SECOND_BOARD["number"]] + [SECOND_BOARD])
+    (tmp / "config" / "settings.json").write_text(json.dumps(two_boards))
     fake = FakeGitHub()
 
     # ---- run 1: first run (full timelines)
@@ -58,11 +87,12 @@ def main() -> None:
     items = latest["items"]
     assert items, "no items"
     assert not any(i["status"] == "Closed - OUTDATED" for i in items), "pre-quad items leaked through"
-    p84 = [i for i in items if i["project"] == 84]
-    assert p84, "no project 84 items"
-    mapping = {i["sprint"]["title"]: i["sprint"]["key"] for i in p84 if i["sprint"]}
+    second = [i for i in items if i["project"] == SECOND_BOARD["number"]]
+    assert second, "no items from the second board"
+    mapping = {i["sprint"]["title"]: i["sprint"]["key"] for i in second if i["sprint"]}
     assert mapping["DBA - Sprint 1"] == "7.1" and mapping["DBA - Sprint 2"] == "7.2" and mapping["DBA - Sprint 3"] == "7.3", mapping
-    assert all(i["deliverable"] for i in p84), "trailing-space field name was not resolved for project 84"
+    assert all(i["deliverable"] for i in second), "trailing-space field name was not resolved on the second board"
+    assert {p["repo"] for p in latest["prs"]} == {"HHS/simpler-grants-gov", "HHS/second-board-fixture"}
     assert any(i["archived"] for i in items), "archived items should be included"
     prs = latest["prs"]
     assert prs and any(p["pending_reviewers"] for p in prs) and any(p["reviews"] for p in prs)
@@ -88,22 +118,7 @@ def main() -> None:
           f"{len(latest['sprints'])} sprints, warnings={latest['meta']['warnings']}")
 
     # ---- fabricate "yesterday": same data with a few differences, then run again
-    today = latest["meta"]["snapshot_date"]
-    yesterday = (dt.date.fromisoformat(today) - dt.timedelta(days=1)).isoformat()
-    snap = json.loads((tmp / "data" / "snapshots" / f"{today}.json").read_text())
-    moved = next(i for i in items if i["sprint"] and i["sprint"]["key"] == "7.3" and i["project"] == 13)
-    snap["items"][moved["id"]]["sp"] = "7.2"                       # was in 7.2 yesterday -> carried over today
-    repointed = next(i for i in items if i["points"] and i["id"] != moved["id"])
-    snap["items"][repointed["id"]]["p"] = (repointed["points"] or 0) + 1
-    restatus = next(i for i in items if i["status"] == "Done" and i["id"] not in (moved["id"], repointed["id"]))
-    snap["items"][restatus["id"]]["s"] = "In Review"              # covered by timeline -> must NOT produce a snapshot event
-    snap["date"] = yesterday
-    snap["at"] = f"{yesterday}T10:00:00Z"
-    (tmp / "data" / "snapshots" / f"{yesterday}.json").write_text(json.dumps(snap))
-    # pretend the last success was yesterday so the incremental path is exercised
-    meta_prev = json.loads((tmp / "data" / "latest.json").read_text())
-    meta_prev["meta"]["last_success_at"] = f"{yesterday}T10:00:00Z"
-    (tmp / "data" / "latest.json").write_text(json.dumps(meta_prev))
+    moved, repointed, restatus = fabricate_yesterday(tmp, latest)
 
     fake2 = FakeGitHub()
     latest2 = run_sync(tmp, fake2)
@@ -202,15 +217,34 @@ def main() -> None:
     except ImportError:
         print("workflow YAML not checked (pyyaml missing)")
 
+    # ---- the configuration as committed: only the boards and repositories it names are fetched
+    tmp1 = Path(tempfile.mkdtemp(prefix="dash-real-"))
+    (tmp1 / "config").mkdir()
+    shutil.copy(ROOT / "config" / "settings.json", tmp1 / "config" / "settings.json")
+    real1 = run_sync(tmp1, FakeGitHub())
+    boards = [p["number"] for p in real_settings["projects"]]
+    repos = {r for p in real_settings["projects"] for r in p.get("repos", [])}
+    assert real1["items"] and {i["project"] for i in real1["items"]} == set(boards), "items from a board that is not in settings"
+    assert {p["repo"] for p in real1["prs"]} == repos, "pull requests from a repository that is not in settings"
+    assert [p["number"] for p in real1["projects"]] == boards
+    assert real1["meta"]["warnings"] == [], real1["meta"]["warnings"]
+    fabricate_yesterday(tmp1, real1)
+    demo = run_sync(tmp1, FakeGitHub())
+    assert demo["meta"]["snapshot_count"] == 2 and {i["project"] for i in demo["items"]} == set(boards)
+    print(f"real configuration OK: boards {boards}, {len(demo['items'])} items, {len(demo['prs'])} PRs, no warnings")
+
     if write_demo:
-        roster = {"people": [{"name": p["name"], "login": p["login"], "since": "2026-09-02", "active": True, "notes": p.get("notes", "")} for p in DEMO_ROSTER]}
-        settings = json.loads((ROOT / "config" / "settings.json").read_text())
-        latest2["meta"]["repository"] = "demo/reports-dashboard"
-        latest2["meta"]["demo"] = True
+        # the demo shows the real configuration; fixture people who only work on an untracked board are left out
+        seen = {a.lower() for i in demo["items"] for a in i["assignees"]}
+        roster = {"people": [{"name": p["name"], "login": p["login"], "since": "2026-09-02", "active": True, "notes": p.get("notes", "")}
+                             for p in DEMO_ROSTER if p["login"].lower() in seen]}
+        demo["meta"]["repository"] = "demo/reports-dashboard"
+        demo["meta"]["demo"] = True
         js = ("// Generated by sync/tests/test_sync.py --write-demo. Synthetic data for ?demo=1 - the people, tickets, PRs and dates are all invented.\n"
-              "window.DEMO_DATA = " + json.dumps({"latest": latest2, "roster": roster, "settings": settings}, separators=(",", ":")) + ";\n")
+              "window.DEMO_DATA = " + json.dumps({"latest": demo, "roster": roster, "settings": real_settings}, separators=(",", ":")) + ";\n")
         (ROOT / "docs" / "demo-data.js").write_text(js)
-        print(f"wrote docs/demo-data.js ({len(js) // 1024} KB)")
+        print(f"wrote docs/demo-data.js ({len(js) // 1024} KB, {len(roster['people'])} people)")
+    shutil.rmtree(tmp1, ignore_errors=True)
     shutil.rmtree(tmp, ignore_errors=True)
     print("ALL SYNC TESTS PASSED")
 

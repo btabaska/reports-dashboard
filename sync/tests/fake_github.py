@@ -1,7 +1,8 @@
 """
 Deterministic fake of the GitHub GraphQL responses that sync.py consumes.
 Used by the tests and to produce docs/demo-data.js (the dashboard's demo mode).
-The projects are real; the people, tickets, PRs and dates are invented.
+Project 13 is the real board's number; board 84 here is a fixture that exercises a second board with
+differently named iterations. The people, tickets, PRs and dates are invented.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ DEMO_ROSTER = [
     {"name": "Ada Lin", "login": "ada-lin"}, {"name": "Ben Okafor", "login": "bokafor"},
     {"name": "Chen Wu", "login": "chenwu-dev"}, {"name": "Dara Quinn", "login": "dquinn"},
     {"name": "Eli Novak", "login": "ENovakDev"}, {"name": "Fay Ibarra", "login": "fibarra"},
-    {"name": "Gus Moreno", "login": "gmoreno-x", "notes": "Smarter Grants Management (project 84)"},
+    {"name": "Gus Moreno", "login": "gmoreno-x", "notes": "second board (test fixture)"},
 ]
 PEOPLE_13 = ["ada-lin", "bokafor", "chenwu-dev", "dquinn", "ENovakDev", "fibarra", "priya-k"]
 PEOPLE_84 = ["gmoreno-x", "tomh-contrib"]
@@ -65,7 +66,7 @@ class FakeGitHub:
         self.remaining = 4800
         self.reset_at = iso(today + dt.timedelta(hours=1))
         self.items = {13: [], 84: []}
-        self.prs = {"HHS/simpler-grants-gov": [], "HHS/smarter-grants-management": []}
+        self.prs = {"HHS/simpler-grants-gov": [], "HHS/second-board-fixture": []}
         self.timelines = {}
         self.assigns = {}
         self.truncate_items_at = None   # set to N to simulate GitHub ending pagination early (as on 2026-10-22)
@@ -84,7 +85,7 @@ class FakeGitHub:
             "priya-k": (3, 0.8, None), "gmoreno-x": (5, 0.9, None), "tomh-contrib": (4, 0.9, None),
         }
         for proj, people, table, repo in ((13, PEOPLE_13, SPRINTS_13, "HHS/simpler-grants-gov"),
-                                          (84, PEOPLE_84, SPRINTS_84, "HHS/smarter-grants-management")):
+                                          (84, PEOPLE_84, SPRINTS_84, "HHS/second-board-fixture")):
             sprint_titles = [t for t, s, _ in table if s >= "2026-08-31" and s <= "2026-09-30"]
             for login in people:
                 per, pr_ratio, quirk = profiles[login]
@@ -181,7 +182,7 @@ class FakeGitHub:
             "track": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": self.rng.choice(TRACKS)},
             "workstream": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "Apply" if proj == 13 else "Opp Publishing"},
             "priority": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": self.rng.choice(["P1 - High", "P2 - Medium", "P2 - Medium", "P3 - Low"])},
-            "deliverable": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "Simpler Application Pilot *" if proj == 13 else "SGM Task Management"},
+            "deliverable": {"__typename": "ProjectV2ItemFieldSingleSelectValue", "name": "Simpler Application Pilot *" if proj == 13 else "Second-board deliverable"},
             "actual_start": None, "actual_end": None,
             "content": {
                 "__typename": "Issue", "id": content_id, "number": num,
@@ -306,7 +307,7 @@ class FakeGitHub:
                 {"__typename": "ProjectV2Field", "id": "f_as", "name": "Actual Start", "dataType": "DATE"},
                 {"__typename": "ProjectV2Field", "id": "f_ae", "name": "Actual End", "dataType": "DATE"},
             ]
-            title = "Simpler Grants.gov Product" if num == 13 else "Smarter Grants Management"
+            title = "Simpler Grants.gov Product" if num == 13 else "Second board (test fixture)"
             return {"organization": {"projectV2": {"id": f"PVT_{num}", "title": title,
                                                    "url": f"https://github.com/orgs/HHS/projects/{num}", "closed": False,
                                                    "fields": {"nodes": fields}}}, "rateLimit": rl}

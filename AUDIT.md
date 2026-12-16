@@ -123,8 +123,9 @@ handed-off item counts on neither side.
     `HHS/smarter-grants-management` has returned no PRs since Oct 15 (116 before). The
     sync only logged it. It is now a warning in Admin. Nobody on the current roster
     authored or reviewed a PR there before it went quiet, so no number on the page
-    changed, but it would for anyone added who works there. Not fixed: whether that
-    repo was renamed, made private, or the token lost access needs checking on GitHub.
+    changed, but it would for anyone added who works there. Closed on Dec 16 by
+    removing Smarter Grants Management from the dashboard altogether (see *Smarter
+    Grants Management removed* below).
 
 ## Claim ledger
 
@@ -232,10 +233,24 @@ is what a 30-day access token expiring looks like. The token itself cannot be se
 from outside. Separately, the scheduled runs start between about 4 and 22 hours after
 the 10:00 UTC cron time, which is why the sync times wander.
 
+## Smarter Grants Management removed (2026-12-16)
+
+At the owner's request the dashboard no longer tracks Smarter Grants Management:
+Project 84 and `HHS/smarter-grants-management` are gone from `config/settings.json`,
+so from the next sync the board is not fetched and its 166 items leave the data.
+
+- Checked before removing: none of those items is assigned to anyone on the roster and
+  no pull request from that repository is in the data, so every per-person number,
+  flag, team total and sprint-team total is identical with and without it. The only
+  visible changes are two warnings fewer in Admin and one handle fewer in the "not on
+  the roster" list.
+- The sync can still follow a second board (README, *Tracking another board*). That
+  path is kept under test with a fixture, and the demo data now shows Project 13 only.
+- Old snapshots still contain the Project 84 rows. They are ignored.
+
 ## Still open
 
 1. Check the expiry date of the `GH_PROJECTS_TOKEN` secret. If the token created on
    Nov 30 is also a 30-day token, the sync will start failing again around Dec 30, and
    the only signs are GitHub's failure emails and the amber "Synced N ago" dot.
 2. Finding 0: the repository is public.
-3. Finding 12: `HHS/smarter-grants-management` is unreadable to the sync token.

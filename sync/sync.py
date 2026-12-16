@@ -989,7 +989,10 @@ def derive(all_items: list[dict], timelines: dict, assign_events: dict | None, s
     """Everything that is computed from stored observations rather than fetched: the status history,
     the day-granular snapshot events, and each item's exact Sprint / assignee timeline."""
     tl_events, covered = history_from_timelines(all_items, timelines)
-    snap_events = history_from_snapshots(snaps, covered)
+    # old snapshots also hold items that are no longer tracked (removed from the board, or from a board
+    # that was dropped from settings); their changes are of no use to anyone
+    tracked = {it["id"] for it in all_items}
+    snap_events = [e for e in history_from_snapshots(snaps, covered) if e["item"] in tracked]
     history = sorted(tl_events + snap_events, key=lambda e: (e["at"], e["item"]))
     started: dict[str, str] = {}
     for e in history:   # first time each item entered an in-progress status

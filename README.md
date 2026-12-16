@@ -1,14 +1,15 @@
 # Reports Dashboard
 
 A private, self-updating view of what each of your direct reports is doing on
-GitHub, sprint by sprint. A GitHub Actions workflow pulls both GitHub Projects
+GitHub, sprint by sprint. A GitHub Actions workflow pulls the GitHub Project
 every night and commits a snapshot; the dashboard page reads that data through
 the GitHub API with a token that never leaves your browser.
 
-Sources: [HHS Project 13](https://github.com/orgs/HHS/projects/13) (Simpler
-Grants.gov) and [HHS Project 84](https://github.com/orgs/HHS/projects/84)
-(Smarter Grants Management), plus the pull requests in the repos behind them.
-History starts at the beginning of quad 7 (sprint 7.1, 2026-09-02).
+Source: [HHS Project 13](https://github.com/orgs/HHS/projects/13) (Simpler
+Grants.gov), plus the pull requests in `HHS/simpler-grants-gov`. History starts at
+the beginning of quad 7 (sprint 7.1, 2026-09-02). Smarter Grants Management
+(Project 84) was tracked until 2026-12-16 and then removed from
+`config/settings.json`; see *Tracking another board* below to add a project back.
 
 ```
 .github/workflows/sync.yml   nightly sync (10:00 UTC) + manual "Run workflow"
@@ -40,7 +41,7 @@ gh repo create reports-dashboard --private --source . --push      # or create it
 
 ### 2. Add the sync token as a repository secret
 
-The sync needs a token that can read the two org projects. Projects (v2) data is
+The sync needs a token that can read the org project. Projects (v2) data is
 GraphQL-only and always needs a token, even for public projects.
 
 1. github.com → Settings → Developer settings → Personal access tokens →
@@ -55,7 +56,7 @@ GraphQL-only and always needs a token, even for public projects.
 ### 3. Run the first sync
 
 Actions → **Sync dashboard data** → Run workflow. The first run backfills from
-2026-09-02: it reads every item in both projects, PRs updated since then, and the
+2026-09-02: it reads every item in the project, PRs updated since then, and the
 project status timeline of every issue in the window. Expect 1–3 minutes and a
 `data/` commit when it finishes. The run summary shows the counts and any
 warnings. After this it runs by itself every day at 10:00 UTC.
@@ -181,9 +182,9 @@ tests fail if a card and its table can ever disagree (`sync/tests/invariants.js`
 * **Ages** ("in this status", PR age and idle time, waiting, blocked) are plain calendar
   time.
 * **Deliberately not included:** commit counts, lines of code, PRs in repositories
-  not listed in settings, anything outside the two projects. An item removed from a
-  board disappears from past sprints too: the dashboard only knows items that are on
-  the boards today.
+  not listed in settings, anything outside the project(s) listed in settings. An item
+  removed from a board disappears from past sprints too: the dashboard only knows
+  items that are on the board today.
 
 ## Changing the window
 
@@ -193,6 +194,18 @@ still in flight. Leave it at `2026-09-02` and the dashboard keeps showing every
 sprint since; move it forward when you want to trim the view (older snapshots
 stay in `data/snapshots/`). Sprint keys come from the Project 13 Sprint field
 (`Sprint 7.3` → `7.3`), so quad 8 appears automatically.
+
+## Tracking another board
+
+The dashboard tracks whatever is listed under `projects` in `config/settings.json`;
+today that is Project 13 only. To add a board, append an entry with its `number`,
+a `name`, the `repos` whose pull requests should be synced, and
+`"canonical_sprints": false`. Exactly one project (Project 13) has
+`"canonical_sprints": true` and defines the sprints; a second board's iterations can
+be named anything and are mapped onto the canonical sprint that contains their
+midpoint. An issue that sits on two boards counts once. Removing an entry stops the
+sync fetching that board: at the next run its items, and any credit people had for
+them, leave the dashboard, past sprints included.
 
 ## Troubleshooting
 
