@@ -22,9 +22,14 @@
     if (typeof t === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t)) { const [y, m, d] = t.split("-").map(Number); return new Date(y, m - 1, d); } // date-only: no tz shift
     return new Date(typeof t === "number" ? t : Date.parse(t));
   };
+  // Timestamps are shown in the same time zone the sprints are bucketed in (settings.timezone), so a
+  // date in a table can never disagree with the sprint it is listed under. Date-only values (sprint
+  // start/end, roster dates) are calendar dates and are never shifted.
+  const isDateOnly = (t) => typeof t === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t);
+  const tzOpt = () => (state.model && state.model.timezone ? { timeZone: state.model.timezone } : {});
   const fmt = {
-    date: (t) => (t ? toDate(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "—"),
-    dateTime: (t) => (t ? new Date(typeof t === "number" ? t : Date.parse(t)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "—"),
+    date: (t) => (!t || t === -Infinity ? "—" : isDateOnly(t) ? toDate(t).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : toDate(t).toLocaleDateString(undefined, { month: "short", day: "numeric", ...tzOpt() })),
+    dateTime: (t) => (t ? new Date(typeof t === "number" ? t : Date.parse(t)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...tzOpt() }) : "—"),
     rel: (t) => {
       if (!t) return "never";
       const ms = Date.now() - (typeof t === "number" ? t : Date.parse(t));
@@ -32,7 +37,7 @@
       if (ms < DAY) return `${Math.round(ms / HOUR)}h ago`;
       return `${Math.round(ms / DAY)}d ago`;
     },
-    days: (d) => (d == null || d < 0 ? "—" : d < 1 ? `${Math.round(d * 24)}h` : `${d.toFixed(d < 10 ? 1 : 0)}d`),
+    days: (d) => (d == null || d < 0 ? "—" : d < 1 / 24 ? "<1h" : d < 1 ? `${Math.round(d * 24)}h` : `${d.toFixed(d < 10 ? 1 : 0)}d`),
     hours: (h) => (h == null ? "—" : h < 48 ? `${Math.round(h)}h` : `${(h / 24).toFixed(1)}d`),
     pct: (x) => (x == null ? "—" : `${Math.round(x * 100)}%`),
     num: (n) => (n == null ? "—" : typeof n !== "number" ? String(n) : Number.isInteger(n) ? String(n) : n.toFixed(1)),
@@ -230,7 +235,8 @@
   function renderTopbar() {
     $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === state.view));
     const m = state.model;
-    $("#quadLabel").textContent = m && m.currentSprint ? `Quad ${String(m.currentSprint.key).split(".")[0]}` : "";
+    const labelSprint = m && (m.currentSprint || m.sprints[m.sprints.length - 1]);
+    $("#quadLabel").textContent = labelSprint ? `Quad ${String(labelSprint.key).split(".")[0]}` : "";
     const pill = $("#syncPill");
     if (!m) {
       pill.innerHTML = `<span class="dot bad"></span> No data yet`;
@@ -255,7 +261,7 @@
     if (sel && m.currentSprint && sel.key === m.currentSprint.key && m.progress) {
       prog.innerHTML = `<span>${esc(fmt.date(sel.start))} – ${esc(fmt.date(sel.end))} · day ${m.progress.elapsedDays + 1} of ${m.progress.totalDays}</span><div class="bar"><i style="width:${Math.round(m.progress.pct * 100)}%"></i></div>`;
     } else if (sel) {
-      prog.innerHTML = `<span>${esc(fmt.date(sel.start))} – ${esc(fmt.date(sel.end))} · completed</span>`;
+      prog.innerHTML = `<span>${esc(fmt.date(sel.start))} – ${esc(fmt.date(sel.end))} · ended</span>`;
     } else prog.innerHTML = "";
   }
   function renderView() {
@@ -292,31 +298,56 @@
   }
   const FLAG_LABELS = { quiet: "Quiet", overloaded: "Overloaded", overcommitted: "Over-committed", blocked: "Blocked", stale_pr: "Stale PR", review_backlog: "Review backlog", carryover: "High carry-over" };
   const flagLabel = (f) => FLAG_LABELS[f.type] || f.type;
+  const approxMark = (n) => (n ? "~" : "");
+  const kpiHtml = (k) => `<div class="kpi"${k.t ? ` title="${esc(k.t)}"` : ""}><div class="v">${esc(fmt.num(k.v))}${k.s ? `<small>${esc(k.s)}</small>` : ""}</div><div class="l">${esc(k.l)}</div>${k.d ? `<div class="d">${esc(k.d)}</div>` : ""}</div>`;
+
+  // What the page can and cannot vouch for in this sprint. Shown wherever sprint numbers are.
+  function qualityNote(key) {
+    const m = state.model, q = m.quality, sq = q.sprints[key] || { reasons: [] };
+    const s = m.sprints.find((y) => y.key === key);
+    const notes = [];
+    if (sq.reasons.includes("gap")) {
+      for (const g of q.gaps.filter((x) => s && x.from < s.t1 && x.to > s.t0)) {
+        const from = Math.max(g.from, s.t0), to = Math.min(g.to, s.t1);
+        notes.push(`No sync ran from ${fmt.date(g.fromDate || g.from)} to ${fmt.date(g.toDate || g.to)}, so ${fmt.date(from)}–${fmt.date(to)} of this sprint was not observed. ${q.legacy ? "Sprint and assignee changes in that stretch are treated as unknown." : "Sprint moves in that stretch are rebuilt from GitHub's own change timestamps and the board's rollover job."}`);
+      }
+    }
+    if (sq.reasons.includes("pre_snapshot")) notes.push(`This sprint started before the dashboard began recording (first snapshot ${fmt.date(q.firstSnapshotDate || q.firstSnapshotAt)}).${q.exactAssignees ? "" : " Who was assigned before then is assumed from that first snapshot."}`);
+    if (q.legacy) notes.push(`This data was written by the previous version of the sync, which only knew the day a Sprint or assignee change was noticed, so anything that happened within a day of a sprint boundary cannot be placed. Push the updated sync and run a full re-sync to replace that with exact times.`);
+    else if (sq.reasons.includes("day_granular")) notes.push(`Some snapshots in this sprint have no recorded sync time (see Admin → warnings), so changes seen in them are known to the day only.`);
+    if (!notes.length) return "";
+    return `<div class="notice quality"><b>~ means not fully observed.</b> ${notes.map(esc).join(" ")} Plan numbers for this sprint carry a ~ because an item could be missing or misplaced; rows that were reconstructed say so.</div>`;
+  }
+  function teamKpis(t, cur, isCurrent) {
+    const tp = approxMark(t.approxPlan), tc = approxMark(t.approxCompleted);
+    const live = t.finishedCount + t.notFinishedCount + t.openCount;
+    return [
+      { v: `${tc}${t.completedCount}`, s: `${fmt.num(t.completedPoints)} pts`, l: "Completed", d: t.creditedCount > t.completedCount ? `${t.creditedCount} per-person credits · shared items count once` : "", t: "Unique items completed in the sprint by anyone on this team. A shared item is one item." },
+      { v: `${tp}${t.plannedCount}`, s: `${fmt.num(t.plannedPoints)} pts`, l: isCurrent ? "Planned this sprint" : "Planned", d: [t.inferredCount ? `${t.inferredCount} reconstructed` : "", t.plannedCount > live ? `${t.plannedCount - live} dropped or handed off` : ""].filter(Boolean).join(" · "), t: "Unique sprint items that were assigned to someone on this team at the end of day 1 or at the end of the sprint." },
+      isCurrent ? { v: t.openCount, l: "Planned, still open", d: `${cur.wip} in flight now · ${cur.blocked} blocked` } : { v: `${tp}${t.notFinishedCount}`, s: `${fmt.num(t.notFinishedPoints)} pts`, l: "Not finished", d: `${t.carriedCount} carried over` },
+      { v: `${tp}${fmt.pct(t.finishRate)}`, l: isCurrent ? "Planned work finished so far" : "Planned work finished", d: `${t.finishedCount} of ${live} planned items` },
+      { v: t.prsMerged, l: "PRs merged" },
+      { v: t.reviewsCount, l: "Reviews given" },
+      { v: fmt.days(t.cycleMedianDays), l: "Median cycle time", d: "first In Progress → Done · working days" },
+      { v: cur.openPrs, l: "Open PRs now", d: `${cur.pendingReviews} reviews waiting` },
+    ];
+  }
 
   function renderOverview() {
     const m = state.model, key = state.sprintKey;
-    const sprint = m.sprints.find((s) => s.key === key);
-    const isCurrent = m.currentSprint && key === m.currentSprint.key;
+    const isCurrent = !!m.currentSprint && key === m.currentSprint.key;
     const t = m.team.perSprint[key] || {};
     const people = m.people.filter((p) => p.active);
     const attn = m.team.current.flags.slice().sort((a, b) => ({ alert: 0, warn: 1, info: 2 }[a.level] - { alert: 0, warn: 1, info: 2 }[b.level]));
     const byPerson = new Map();
     for (const f of attn) { if (!byPerson.has(f.login)) byPerson.set(f.login, []); byPerson.get(f.login).push(f); }
 
-    const kpis = [
-      { v: t.completedCount, s: `${fmt.num(t.completedPoints)} pts`, l: "Completed" },
-      { v: t.plannedCount, s: `${fmt.num(t.plannedPoints)} pts`, l: isCurrent ? "Planned this sprint" : "Planned" },
-      isCurrent ? { v: m.team.current.wip, l: "In flight now", d: `${m.team.current.blocked} blocked` } : { v: t.notFinishedCount, l: "Not finished", d: `${t.carriedCount} carried over` },
-      { v: t.prsMerged, l: "PRs merged" },
-      { v: t.reviewsCount, l: "Reviews given" },
-      { v: fmt.days(t.cycleMedianDays), l: "Median cycle time", d: "In Progress → Done" },
-      { v: m.team.current.openPrs, l: "Open PRs now", d: `${m.team.current.pendingReviews} reviews waiting` },
-    ];
     $("#view-overview").innerHTML = `
+      ${qualityNote(key)}
       <div class="grid cols-2">
         <div class="card">
-          <h2>${esc(sprintLabel(key))} · team of ${people.length}${isCurrent ? ' <span class="badge">in progress</span>' : ""}</h2>
-          <div class="kpis">${kpis.map((k) => `<div class="kpi"><div class="v">${esc(fmt.num(k.v))}${k.s ? `<small>${esc(k.s)}</small>` : ""}</div><div class="l">${esc(k.l)}</div>${k.d ? `<div class="d">${esc(k.d)}</div>` : ""}</div>`).join("")}</div>
+          <h2>${esc(sprintLabel(key))} · team of ${t.people == null ? people.length : t.people}${isCurrent ? ' <span class="badge">in progress</span>' : ""}</h2>
+          <div class="kpis">${teamKpis(t, m.team.current, isCurrent).map(kpiHtml).join("")}</div>
         </div>
         <div class="card">
           <h2>Needs attention <span class="faint small">as of last sync</span></h2>
@@ -329,11 +360,11 @@
       <div class="section-title">People · ${esc(sprintLabel(key))}</div>
       <div class="grid cards">${people.map((p) => personCard(p, key, isCurrent)).join("")}</div>
       <div class="grid cols-2" style="margin-top:14px">
-        <div class="card"><h2>Story points completed, by sprint</h2><div class="chart-wrap"><canvas id="chPoints"></canvas></div></div>
+        <div class="card"><h2>Story points completed, by sprint <span class="faint small">per person; a shared item counts for each assignee</span></h2><div class="chart-wrap"><canvas id="chPoints"></canvas></div></div>
         <div class="card"><h2>Reviews given, by sprint</h2><div class="chart-wrap"><canvas id="chReviews"></canvas></div></div>
       </div>
       <div class="card" style="margin-top:14px"><h2>Team: planned vs completed items, and median cycle time</h2><div class="chart-wrap"><canvas id="chTeam"></canvas></div></div>
-      <p class="faint small" style="margin-top:12px">Carry-over and cycle time are exact from the first daily snapshot (${esc(fmt.date(m.sync.meta.first_snapshot))}) onward; earlier sprints use the issue timeline, and inferred items are marked ~.</p>`;
+      <p class="faint small" style="margin-top:12px">Days are calendar days in ${esc(m.timezone)}; cycle time counts working days only. Team totals count each item once; per-person numbers credit every assignee. ~ marks numbers from a sprint that was not fully observed.</p>`;
     $$("[data-person]", $("#view-overview")).forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); state.person = a.dataset.person; showView("person"); }));
     $$(".pcard", $("#view-overview")).forEach((c) => c.addEventListener("click", () => { state.person = c.dataset.login; showView("person"); }));
 
@@ -367,23 +398,14 @@
           { type: "line", label: "Median cycle time (days)", data: m.sprints.map((s) => m.team.perSprint[s.key].cycleMedianDays), borderColor: "#f59e0b", backgroundColor: "#f59e0b", yAxisID: "y2", cubicInterpolationMode: "monotone" },
         ],
       },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, position: "left" }, y2: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false } } }, plugins: { legend: { position: "bottom" } } },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, position: "left", title: { display: true, text: "items" } }, y2: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "days" } } }, plugins: { legend: { position: "bottom" } } },
     });
   }
   function teamCard(tm, key, isCurrent) {
     const t = tm.perSprint[key] || {};
-    const kpis = [
-      { v: t.completedCount, s: `${fmt.num(t.completedPoints)} pts`, l: "Completed" },
-      { v: t.plannedCount, s: `${fmt.num(t.plannedPoints)} pts`, l: isCurrent ? "Planned this sprint" : "Planned" },
-      isCurrent ? { v: tm.current.wip, l: "In flight now", d: `${tm.current.blocked} blocked` } : { v: t.notFinishedCount, l: "Not finished", d: `${t.carriedCount} carried over` },
-      { v: t.prsMerged, l: "PRs merged" },
-      { v: t.reviewsCount, l: "Reviews given" },
-      { v: fmt.days(t.cycleMedianDays), l: "Median cycle time", d: "In Progress → Done" },
-      { v: tm.current.openPrs, l: "Open PRs now", d: `${tm.current.pendingReviews} reviews waiting` },
-    ];
     return `<div class="card">
       <h2>${esc(tm.name)} · ${tm.members.length} ${tm.members.length === 1 ? "person" : "people"}</h2>
-      ${tm.members.length ? `<div class="kpis">${kpis.map((k) => `<div class="kpi"><div class="v">${esc(fmt.num(k.v))}${k.s ? `<small>${esc(k.s)}</small>` : ""}</div><div class="l">${esc(k.l)}</div>${k.d ? `<div class="d">${esc(k.d)}</div>` : ""}</div>`).join("")}</div>
+      ${tm.members.length ? `<div class="kpis">${teamKpis(t, tm.current, isCurrent).map(kpiHtml).join("")}</div>
       <p class="small muted" style="margin:10px 0 0">${tm.members.map((p) => `<a href="#" data-person="${esc(p.login)}">${esc(p.name)}</a>`).join(", ")}</p>`
       : `<p class="empty">No one on this team yet. Assign people in Admin → Roster.</p>`}
     </div>`;
@@ -391,20 +413,14 @@
   function personCard(p, key, isCurrent) {
     const r = p.perSprint[key];
     const inactive = !r || !r.active;
-    const stats = inactive ? [] : isCurrent ? [
-      { v: `${r.completedCount}<small class="muted"> · ${fmt.num(r.completedPoints)}p</small>`, l: "done" },
-      { v: `${r.plannedCount}<small class="muted"> · ${fmt.num(r.plannedPoints)}p</small>`, l: "planned" },
-      { v: p.current.wip, l: "in flight" },
+    const tilde = r && r.approxPlan ? '<small class="faint">~</small>' : "";
+    const stats = inactive ? [] : [
+      { v: `${r.completedCount}${r.approxCompleted ? '<small class="faint">~</small>' : ""}<small class="muted"> · ${fmt.num(r.completedPoints)}p</small>`, l: "done" },
+      { v: `${r.plannedCount}${tilde}<small class="muted"> · ${fmt.num(r.plannedPoints)}p</small>`, l: "planned" },
+      isCurrent ? { v: r.openCount, l: "still open" } : { v: `${r.notFinishedCount}${tilde}`, l: "not finished" },
+      { v: `${fmt.pct(r.finishRate)}${tilde}`, l: "plan finished" },
       { v: r.prsMerged.length, l: "PRs merged" },
       { v: r.reviewsCount, l: "reviews" },
-      { v: p.current.openPrs.length, l: "open PRs" },
-    ] : [
-      { v: `${r.completedCount}<small class="muted"> · ${fmt.num(r.completedPoints)}p</small>`, l: "done" },
-      { v: `${r.plannedCount}<small class="muted"> · ${fmt.num(r.plannedPoints)}p</small>`, l: "planned" },
-      { v: `${r.notFinished.length}${r.inferredCount ? '<small class="faint">~</small>' : ""}`, l: "not finished" },
-      { v: r.prsMerged.length, l: "PRs merged" },
-      { v: r.reviewsCount, l: "reviews" },
-      { v: fmt.days(r.cycleMedianDays), l: "cycle (med)" },
     ];
     return `<div class="card pcard ${inactive ? "inactive" : ""}" data-login="${esc(p.login)}">
       <div class="who"><span class="name">${esc(p.name)}</span><span class="handle">@${esc(p.login)}</span><span style="margin-left:auto">${p.projects.map(projBadge).join(" ")}</span></div>
@@ -413,36 +429,71 @@
   }
 
   // ------------------------------------------------------------------ person
+  const OUTCOME_ORDER = { not_finished: 0, open: 0, finished: 1, dropped: 2, handed_off: 3 };
+  const statusLabel = (f) => {
+    const it = f.item;
+    if (it.type === "issue" && it.state === "CLOSED" && it.state_reason === "DUPLICATE") return "Closed: duplicate";
+    if (it.type === "issue" && it.state === "CLOSED" && it.state_reason === "NOT_PLANNED") return "Closed: not planned";
+    if (it.type === "pr" && it.state === "CLOSED" && !it.merged_at) return "Closed unmerged";
+    return it.status || it.state || "";
+  };
+  const sharedBadge = (f, login) => {
+    const others = (f.item.assignees || []).filter((a) => a.toLowerCase() !== String(login).toLowerCase());
+    return others.length ? ` <span class="tag" title="Also assigned: ${esc(others.join(", "))}. Each assignee is credited with the whole item.">+${others.length}</span>` : "";
+  };
   function renderPerson() {
     const m = state.model, key = state.sprintKey;
     const p = m.people.find((x) => x.login === state.person) || m.people[0];
     if (!p) { $("#view-person").innerHTML = `<div class="card"><p class="empty">No people on the roster. Add them in Admin.</p></div>`; return; }
-    const isCurrent = m.currentSprint && key === m.currentSprint.key;
+    const isCurrent = !!m.currentSprint && key === m.currentSprint.key;
     const r = p.perSprint[key];
     const sprint = m.sprints.find((s) => s.key === key);
-    const onPlanPct = r.completedCount ? r.onPlanCount / r.completedCount : null;
-    const kpis = [
-      { v: r.completedCount, s: `${fmt.num(r.completedPoints)} pts`, l: "Completed", d: r.unpointedCompleted ? `${r.unpointedCompleted} unpointed` : "" },
-      { v: r.plannedCount, s: `${fmt.num(r.plannedPoints)} pts`, l: isCurrent ? "Planned this sprint" : "Planned", d: r.inferredCount ? `${r.inferredCount} inferred ~` : "" },
-      isCurrent ? { v: p.current.wip, l: "In flight now", d: `${p.current.blocked.length} blocked` } : { v: r.notFinished.length, l: "Not finished", d: `${r.carriedCount} carried over` },
-      { v: fmt.pct(onPlanPct), l: "Done in planned sprint", d: r.lateCount ? `${r.lateCount} late, ${r.unplannedCount} unplanned` : (r.unplannedCount ? `${r.unplannedCount} unplanned` : "") },
-      { v: r.prsMerged.length, l: "PRs merged", d: `${r.prsOpened.length} opened` },
-      { v: r.reviewsCount, l: "Reviews given", d: `${r.reviewedPrCount} PRs · ${r.changesRequested} changes req.` },
-      { v: fmt.days(r.cycleMedianDays), l: "Median cycle time", d: r.cycleSample ? `${r.cycleSample} items with data` : "no data" },
-      { v: fmt.hours(r.reviewTurnaroundMedianH), l: "Review turnaround", d: r.reviewTurnaroundSample ? `median of ${r.reviewTurnaroundSample}` : "no requests" },
-    ];
-    const itemRow = (f, extra) => {
-      const it = f.item;
-      return `<tr><td>${itemLink(it)} ${projBadge(it.project)}</td><td>${esc(it.title)}</td><td><span class="status ${statusClass(it.status)}">${esc(it.status || it.state)}</span></td><td class="num">${esc(it.points == null ? "—" : it.points)}</td>${extra || ""}</tr>`;
-    };
-    const completedRows = r.completed.slice().sort((a, b) => b.completedAt - a.completedAt).map((f) => {
-      const planned = f.plannedKeyAtCompletion;
-      const tag = !planned ? `<span class="tag">unplanned</span>` : planned !== key ? `<span class="tag late">planned ${esc(planned)}</span>` : "";
-      return itemRow(f, `<td>${esc(fmt.date(f.completedAt))}${tag}</td><td class="num">${esc(fmt.days(f.cycleDays))}</td>`);
-    });
-    const openPlanned = r.planned.filter((f) => !(f.completedAt != null && f.completedAt <= Date.parse(sprint.end + "T23:59:59Z")));
-    const plannedRows = openPlanned.map((f) => itemRow(f, `<td>${f.isDone ? `done ${esc(fmt.date(f.completedAt))}` : f.currentKey && f.currentKey !== key ? `now in ${esc(f.currentKey)}` : f.startedAt ? `started ${esc(fmt.date(f.startedAt))}` : "not started"}${r.planned.indexOf(f) >= r.planned.length - r.inferredCount ? '<span class="tag inferred">~ inferred</span>' : ""}</td>`));
     const now = m.now;
+    const tilde = approxMark(r.approxPlan), ctilde = approxMark(r.approxCompleted);
+    const completedBits = [r.onPlanCount ? `${r.onPlanCount} planned` : "", r.lateCount ? `${r.lateCount} late` : "", r.earlyCount ? `${r.earlyCount} early` : "", r.unplannedCount ? `${r.unplannedCount} unplanned` : "", r.unpointedCompleted ? `${r.unpointedCompleted} unpointed` : ""].filter(Boolean);
+    const sideBits = [r.droppedCount ? `${r.droppedCount} dropped` : "", r.handedOffCount ? `${r.handedOffCount} handed off` : ""].filter(Boolean);
+    const kpis = [
+      { v: `${ctilde}${r.completedCount}`, s: `${fmt.num(r.completedPoints)} pts`, l: "Completed", d: completedBits.join(" · "), t: "Items that became Done (or were closed as completed / merged) during the sprint, credited to whoever was assigned when that happened. The breakdown says how each relates to this sprint's plan." },
+      { v: `${tilde}${r.plannedCount}`, s: `${fmt.num(r.plannedPoints)} pts`, l: isCurrent ? "Planned this sprint" : "Planned", d: [r.plannedCount ? `${r.plannedAtStart} from day 1 · ${r.plannedCount - r.plannedAtStart} picked up later` : "", r.inferredCount ? `${r.inferredCount} reconstructed` : "", r.uncertainCount ? `${r.uncertainCount} more could not be placed` : ""].filter(Boolean).join(" · "), t: "Sprint items that were theirs: in this sprint and assigned to them at the end of day 1, or at the end of the sprint. Listed in full below." },
+      isCurrent
+        ? { v: r.openCount, s: `${fmt.num(r.openPoints)} pts`, l: "Planned, still open", d: [`${p.current.wip} in flight now`, `${p.current.blocked.length} blocked`, ...sideBits].join(" · ") }
+        : { v: `${tilde}${r.notFinishedCount}`, s: `${fmt.num(r.notFinishedPoints)} pts`, l: "Not finished", d: [`${r.carriedCount} carried over`, ...sideBits].join(" · "), t: "Planned items that were still theirs and not done when the sprint ended." },
+      { v: `${tilde}${fmt.pct(r.finishRate)}`, l: isCurrent ? "Planned work finished so far" : "Planned work finished", d: r.liveCount ? `${r.finishedCount} of ${r.liveCount} planned items · ${fmt.num(r.finishedPoints)} of ${fmt.num(r.livePoints)} pts` : "nothing planned", t: "Finished ÷ (finished + not finished). Dropped and handed-off items are left out of both sides." },
+      { v: r.prsMerged.length, l: "PRs merged", d: `${r.prsOpened.length} opened` },
+      { v: r.reviewsCount, l: "Reviews given", d: `on ${r.reviewedPrCount} PR${r.reviewedPrCount === 1 ? "" : "s"} · ${r.changesRequested} changes requested` },
+      { v: fmt.days(r.cycleMedianDays), l: "Median cycle time", d: r.completedCount ? `working days, In Progress → Done · ${r.cycleSample} of ${r.completedCount} completed` : "nothing completed", t: "Working time (Monday-Friday, minus any holidays in settings) from an item's first move to In Progress until it was done. Items that never passed through In Progress have no cycle time." },
+      { v: fmt.hours(r.reviewTurnaroundMedianH), l: "Review turnaround", d: r.reviewTurnaroundSample ? `median of ${r.reviewTurnaroundSample} requested review${r.reviewTurnaroundSample === 1 ? "" : "s"} · working days` : "no requested reviews answered", t: "From a review request addressed to them until their first review after it, counting working days only (nights count, weekends and holidays do not)." },
+    ];
+    const cells = (f) => `<td>${itemLink(f.item)} ${projBadge(f.item.project)}</td><td>${esc(f.item.title)}${sharedBadge(f, p.login)}</td>`;
+    const statusCell = (f) => `<td><span class="status ${f.isDropped ? "" : statusClass(f.item.status)}">${esc(statusLabel(f))}</span></td>`;
+    const ptsCell = (f) => `<td class="num">${esc(f.item.points == null ? "—" : f.item.points)}</td>`;
+
+    // ---- planned: every item, with what became of it
+    const outcomeText = (e) => {
+      const f = e.f;
+      if (e.outcome === "finished") return `<b class="ok">finished</b> ${esc(fmt.date(f.completedAt))}${e.early ? " (before the sprint began)" : ""}`;
+      if (e.outcome === "dropped") return `dropped ${esc(fmt.date(f.droppedAt))}`;
+      if (e.outcome === "handed_off") return `handed off <span class="faint">(no longer theirs at sprint end)</span>`;
+      const cmp = f.currentKey ? Metrics.compareKeys(f.currentKey, key) : null;
+      const where = cmp == null ? "no sprint now" : cmp > 0 ? `carried to ${esc(f.currentKey)}` : cmp < 0 ? `moved back to ${esc(f.currentKey)}` : isCurrent ? "" : `still in ${esc(key)}`;
+      const then = f.isDone ? `done ${esc(fmt.date(f.completedAt))}` : f.isDropped ? `dropped ${esc(fmt.date(f.droppedAt))}` : f.startedAt ? "" : "not started";
+      if (e.outcome === "open") return ["open", then].filter(Boolean).join(" · ");
+      return [`<b class="warn">not finished</b>`, where, then].filter(Boolean).join(" · ");
+    };
+    const sinceText = (e) => e.how === "inferred" ? "—" : e.how === "start" ? "day 1" : e.since == null || e.since === -Infinity ? "—" : esc(fmt.date(e.since));
+    const plannedRows = r.planned.slice().sort((a, b) => OUTCOME_ORDER[a.outcome] - OUTCOME_ORDER[b.outcome] || (a.f.item.number - b.f.item.number))
+      .map((e) => `<tr>${cells(e.f)}${statusCell(e.f)}${ptsCell(e.f)}<td class="nowrap">${sinceText(e)}</td><td>${outcomeText(e)}${e.approx ? '<span class="tag inferred" title="Not directly observed: reconstructed from the board\'s rollover job, the first snapshot, or the item\'s start date.">~ reconstructed</span>' : ""}</td></tr>`);
+    const sumLine = [`${r.finishedCount} finished`, isCurrent ? `${r.openCount} still open` : `${r.notFinishedCount} not finished`, r.droppedCount ? `${r.droppedCount} dropped` : "", r.handedOffCount ? `${r.handedOffCount} handed off` : ""].filter(Boolean).join(" + ");
+
+    // ---- completed
+    const completedRows = r.completed.slice().sort((a, b) => b.completedAt - a.completedAt).map((f) => {
+      const tag = r.completedTag.get(f.item.id);
+      const k = f.sprintAt(f.completedAt);
+      const label = tag === "planned" ? "planned" : tag === "unplanned" ? "unplanned (no sprint)" : `${tag} (sprint ${esc(k === undefined ? f.currentKey : k)})`;
+      return `<tr>${cells(f)}${ptsCell(f)}<td class="nowrap">${esc(fmt.date(f.completedAt))}</td><td class="num"${f.cycleCalendarDays != null ? ` title="${esc(fmt.days(f.cycleCalendarDays))} on the calendar"` : ""}>${esc(fmt.days(f.cycleDays))}</td><td><span class="tag ${tag === "planned" ? "" : "late"}">${label}</span>${f.creditOf(p.login.toLowerCase()).approx ? '<span class="tag inferred" title="Who was assigned when this was completed was not directly observed.">~ credit</span>' : ""}</td></tr>`;
+    });
+
+    const inFlightAll = [...p.current.blocked, ...p.current.inFlight.slice().sort((a, b) => (a.statusSince || 0) - (b.statusSince || 0))];
     $("#view-person").innerHTML = `
       <div class="card">
         <div class="row spread">
@@ -450,40 +501,43 @@
             <select id="personSelect">${m.people.map((x) => `<option value="${esc(x.login)}" ${x.login === p.login ? "selected" : ""}>${esc(x.name)}${x.active ? "" : " (inactive)"}</option>`).join("")}</select>
             <span class="muted">@${esc(p.login)} ${p.projects.map(projBadge).join(" ")}${p.since ? ` · on team since ${esc(fmt.date(p.since))}` : ""}${p.notes ? ` · ${esc(p.notes)}` : ""}</span>
           </div>
-          <div class="row"><span class="small muted">Last activity ${esc(fmt.rel(p.current.lastActivity))}</span>${flagsHtml(p.flags, true)}</div>
+          <div class="row"><span class="small muted">Last activity ${esc(p.current.lastActivity ? fmt.date(p.current.lastActivity) : "never")}</span>${flagsHtml(p.flags, true)}</div>
         </div>
       </div>
+      ${qualityNote(key)}
       <div class="grid cols-2" style="margin-top:14px">
-        <div class="card"><h2>${esc(sprintLabel(key))}${isCurrent ? ' <span class="badge">in progress</span>' : ""}${!r.active ? ' <span class="badge">before start date</span>' : ""}</h2><div class="kpis">${kpis.map((k) => `<div class="kpi"><div class="v">${esc(fmt.num(k.v))}${k.s ? `<small>${esc(k.s)}</small>` : ""}</div><div class="l">${esc(k.l)}</div>${k.d ? `<div class="d">${esc(k.d)}</div>` : ""}</div>`).join("")}</div></div>
+        <div class="card"><h2>${esc(sprintLabel(key))} <span class="faint small">${esc(fmt.date(sprint.start))} – ${esc(fmt.date(sprint.end))}</span>${isCurrent ? ' <span class="badge">in progress</span>' : ""}${!r.active ? ' <span class="badge">before start date</span>' : ""}</h2><div class="kpis">${kpis.map(kpiHtml).join("")}</div></div>
         <div class="card"><h2>Trend across sprints</h2><div class="chart-wrap"><canvas id="chPerson"></canvas></div></div>
       </div>
       <div class="grid cols-2" style="margin-top:14px">
         <div class="card">
-          <div class="section-title">In flight now (${p.current.inFlight.length + p.current.blocked.length})</div>
-          ${p.current.inFlight.length + p.current.blocked.length ? `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Title</th><th>Status</th><th class="num">Pts</th><th>Since</th></tr></thead><tbody>
-            ${p.current.blocked.map((f) => itemRow(f, `<td class="nowrap">blocked ${esc(fmt.days(f.blockedDays))}</td>`)).join("")}
-            ${p.current.inFlight.slice().sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0)).map((f) => itemRow(f, `<td class="nowrap">${f.startedAt ? esc(fmt.days((now - f.startedAt) / DAY)) + " in progress" : "—"}${f.currentKey ? ` <span class="tag">${esc(f.currentKey)}</span>` : ""}</td>`)).join("")}
+          <h2>Right now <span class="faint small">as of the last sync · not specific to ${esc(sprintLabel(key))}</span></h2>
+          <div class="section-title">In flight now (${inFlightAll.length})</div>
+          ${inFlightAll.length ? `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Title</th><th>Status</th><th class="num">Pts</th><th>In this status</th><th>First started</th></tr></thead><tbody>
+            ${inFlightAll.map((f) => `<tr>${cells(f)}${statusCell(f)}${ptsCell(f)}<td class="nowrap">${f.statusSince ? esc(fmt.days((now - f.statusSince) / DAY)) : "—"}${f.currentKey ? ` <span class="tag">${esc(f.currentKey)}</span>` : ""}</td><td class="nowrap">${f.startedAt ? `${esc(fmt.date(f.startedAt))} <span class="faint">(${esc(fmt.days((now - f.startedAt) / DAY))} ago)</span>` : "—"}</td></tr>`).join("")}
           </tbody></table></div>` : `<p class="empty">Nothing in flight.</p>`}
           <div class="section-title">Open PRs authored (${p.current.openPrs.length})</div>
           ${p.current.openPrs.length ? `<div class="tbl-wrap"><table><thead><tr><th>PR</th><th>Title</th><th>Review</th><th class="num">Age</th><th class="num">Idle</th></tr></thead><tbody>
-            ${p.current.openPrs.slice().sort((a, b) => b.idleDays - a.idleDays).map((o) => `<tr><td>${prLink(o.pr)}</td><td>${esc(o.pr.title)}${o.pr.is_draft ? ' <span class="tag">draft</span>' : ""}</td><td class="small">${esc(o.decision ? o.decision.replace("_", " ").toLowerCase() : "no reviews")}${o.pending.length ? `<br><span class="faint">waiting on ${esc(o.pending.join(", "))}</span>` : ""}</td><td class="num">${esc(fmt.days(o.ageDays))}</td><td class="num">${esc(fmt.days(o.idleDays))}</td></tr>`).join("")}
+            ${p.current.openPrs.slice().sort((a, b) => b.idleDays - a.idleDays).map((o) => `<tr><td>${prLink(o.pr)}</td><td>${esc(o.pr.title)}${o.pr.is_draft ? ' <span class="tag">draft</span>' : ""}</td><td class="small">${esc(o.decision ? o.decision.replace(/_/g, " ").toLowerCase() : "no reviews")}${o.pending.length ? `<br><span class="faint">waiting on ${esc(o.pending.join(", "))}</span>` : ""}</td><td class="num">${esc(fmt.days(o.ageDays))}</td><td class="num">${esc(fmt.days(o.idleDays))}</td></tr>`).join("")}
           </tbody></table></div>` : `<p class="empty">No open PRs.</p>`}
           <div class="section-title">Waiting on their review (${p.current.pendingReviews.length})</div>
           ${p.current.pendingReviews.length ? `<div class="tbl-wrap"><table><thead><tr><th>PR</th><th>Title</th><th>Author</th><th class="num">Waiting</th></tr></thead><tbody>
             ${p.current.pendingReviews.map((q) => `<tr><td>${prLink(q.pr)}</td><td>${esc(q.pr.title)}</td><td>${esc(q.pr.author)}</td><td class="num">${esc(fmt.days(q.waitingDays))}</td></tr>`).join("")}
-          </tbody></table></div>` : `<p class="empty">No pending review requests.</p>`}
+          </tbody></table></div>` : `<p class="empty">No review requests from teammates are waiting.</p>`}
+          ${p.current.pendingBotReviews.length ? `<p class="faint small" style="margin:6px 0 0">Not counted: ${p.current.pendingBotReviews.length} bot-opened PR${p.current.pendingBotReviews.length === 1 ? "" : "s"} that auto-requested their review (${p.current.pendingBotReviews.map((q) => `${prLink(q.pr)} ${esc(q.pr.author)}, ${esc(fmt.days(q.waitingDays))}`).join("; ")}).</p>` : ""}
         </div>
         <div class="card">
+          <div class="section-title">Planned for ${esc(sprintLabel(key))} (${r.plannedCount}) <span class="faint" style="text-transform:none;font-weight:400">= ${esc(sumLine)}</span></div>
+          ${plannedRows.length ? `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Title</th><th>Status now</th><th class="num">Pts</th><th>Theirs since</th><th>Outcome in sprint</th></tr></thead><tbody>${plannedRows.join("")}</tbody></table></div>` : `<p class="empty">Nothing in this sprint was assigned to them.</p>`}
           <div class="section-title">Completed in ${esc(sprintLabel(key))} (${r.completed.length})</div>
-          ${completedRows.length ? `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Title</th><th>Status</th><th class="num">Pts</th><th>Done</th><th class="num">Cycle</th></tr></thead><tbody>${completedRows.join("")}</tbody></table></div>` : `<p class="empty">Nothing completed${isCurrent ? " yet" : ""}.</p>`}
-          <div class="section-title">${isCurrent ? "Planned and still open" : "Planned but not finished in sprint"} (${plannedRows.length})</div>
-          ${plannedRows.length ? `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Title</th><th>Status</th><th class="num">Pts</th><th>Where it went</th></tr></thead><tbody>${plannedRows.join("")}</tbody></table></div>` : `<p class="empty">Everything planned was finished.</p>`}
+          ${completedRows.length ? `<div class="tbl-wrap"><table><thead><tr><th>Item</th><th>Title</th><th class="num">Pts</th><th>Done</th><th class="num" title="Working days from first In Progress to done">Cycle</th><th>Against the plan</th></tr></thead><tbody>${completedRows.join("")}</tbody></table></div>` : `<p class="empty">Nothing completed${isCurrent ? " yet" : ""}.</p>`}
           <div class="section-title">PRs merged in ${esc(sprintLabel(key))} (${r.prsMerged.length})</div>
           ${r.prsMerged.length ? `<div class="tbl-wrap"><table><thead><tr><th>PR</th><th>Title</th><th>Merged</th><th class="num">Open for</th></tr></thead><tbody>${r.prsMerged.slice().sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at)).map((x) => `<tr><td>${prLink(x)}</td><td>${esc(x.title)}</td><td>${esc(fmt.date(x.merged_at))}</td><td class="num">${esc(fmt.days((Date.parse(x.merged_at) - Date.parse(x.created_at)) / DAY))}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty">No PRs merged.</p>`}
           <div class="section-title">Reviews given in ${esc(sprintLabel(key))} (${r.reviewsCount})</div>
-          ${r.reviews.length ? `<div class="tbl-wrap"><table><thead><tr><th>PR</th><th>Title</th><th>Author</th><th>Review</th><th>When</th></tr></thead><tbody>${r.reviews.slice().sort((a, b) => b.at - a.at).map((v) => `<tr><td>${prLink(v.pr)}</td><td>${esc(v.pr.title)}</td><td>${esc(v.pr.author)}</td><td class="small">${esc(v.state.replace("_", " ").toLowerCase())}</td><td>${esc(fmt.date(v.at))}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty">No reviews.</p>`}
+          ${r.reviews.length ? `<div class="tbl-wrap"><table><thead><tr><th>PR</th><th>Title</th><th>Author</th><th>Review</th><th>When</th></tr></thead><tbody>${r.reviews.slice().sort((a, b) => b.at - a.at).map((v) => `<tr><td>${prLink(v.pr)}</td><td>${esc(v.pr.title)}</td><td>${esc(v.pr.author)}</td><td class="small">${esc(v.state.replace(/_/g, " ").toLowerCase())}</td><td>${esc(fmt.date(v.at))}</td></tr>`).join("")}</tbody></table></div>` : `<p class="empty">No reviews.</p>`}
         </div>
-      </div>`;
+      </div>
+      <p class="faint small" style="margin-top:12px">Days are calendar days in ${esc(m.timezone)}. Cycle time and review turnaround count working days only; ages ("in this status", PR age, waiting) are calendar time. Every count above is the number of rows in the table beneath it. Points are today's estimates; a shared item (+n) counts in full for each assignee.</p>`;
     $("#personSelect").addEventListener("change", (e) => { state.person = e.target.value; render(); });
     const labels = m.sprints.map((s) => sprintLabel(s.key));
     chart($("#chPerson"), {
@@ -507,13 +561,18 @@
     for (const p of m.people) for (const s of m.sprints) {
       const r = p.perSprint[s.key];
       rows.push({
-        person: p.name, login: p.login, sprint: s.key, start: s.start, end: s.end, active: r.active,
-        completed_items: r.completedCount, completed_points: r.completedPoints, planned_items: r.plannedCount, planned_points: r.plannedPoints,
-        done_in_planned_sprint: r.onPlanCount, completed_late: r.lateCount, unplanned: r.unplannedCount,
-        not_finished: r.notFinished.length, carried_over: r.carriedCount, inferred_planned: r.inferredCount,
+        person: p.name, login: p.login, sprint: s.key, start: s.start, end: s.end, active: r.active, in_progress: r.isCurrent,
+        completed_items: r.completedCount, completed_points: r.completedPoints,
+        completed_planned: r.onPlanCount, completed_late: r.lateCount, completed_early: r.earlyCount, completed_unplanned: r.unplannedCount,
+        planned_items: r.plannedCount, planned_points: r.plannedPoints, planned_from_day_1: r.plannedAtStart, planned_reconstructed: r.inferredCount,
+        planned_finished: r.finishedCount, planned_finished_points: r.finishedPoints,
+        planned_not_finished: r.notFinishedCount, planned_not_finished_points: r.notFinishedPoints, carried_over: r.carriedCount,
+        planned_still_open: r.openCount, planned_dropped: r.droppedCount, planned_handed_off: r.handedOffCount,
+        planned_finished_pct: r.finishRate == null ? "" : +(r.finishRate * 100).toFixed(1),
         prs_opened: r.prsOpened.length, prs_merged: r.prsMerged.length, reviews_given: r.reviewsCount, prs_reviewed: r.reviewedPrCount,
-        changes_requested: r.changesRequested, median_cycle_days: r.cycleMedianDays == null ? "" : +r.cycleMedianDays.toFixed(2),
-        median_review_turnaround_hours: r.reviewTurnaroundMedianH == null ? "" : +r.reviewTurnaroundMedianH.toFixed(1),
+        changes_requested: r.changesRequested, median_cycle_working_days: r.cycleMedianDays == null ? "" : +r.cycleMedianDays.toFixed(2), cycle_items: r.cycleSample,
+        median_review_turnaround_working_hours: r.reviewTurnaroundMedianH == null ? "" : +r.reviewTurnaroundMedianH.toFixed(1), review_turnaround_samples: r.reviewTurnaroundSample,
+        plan_numbers: r.approxPlan ? "not fully observed (~)" : "observed", planned_could_not_place: r.uncertainCount,
       });
     }
     return rows;
@@ -521,17 +580,17 @@
   function renderRecord() {
     const m = state.model;
     const people = m.people;
-    const cell = (r, isCurrent) => !r.active ? `<span class="faint">—</span>` : `<div class="cell"><b>${r.completedCount}</b> done · ${fmt.num(r.completedPoints)}p<br><span class="muted">${r.plannedCount} planned${isCurrent ? "" : ` · ${r.notFinished.length} nf${r.carriedCount ? ` (${r.carriedCount} c/o)` : ""}`}${r.inferredCount ? "~" : ""}</span><br><span class="muted">${r.prsMerged.length} PR · ${r.reviewsCount} rev · cyc ${fmt.days(r.cycleMedianDays)}</span></div>`;
+    const cell = (r) => !r.active ? `<span class="faint">—</span>` : `<div class="cell"><b>${r.completedCount}</b> done · ${fmt.num(r.completedPoints)}p<br><span class="muted">${approxMark(r.approxPlan)}${r.plannedCount} planned · ${r.finishedCount} fin${r.isCurrent ? ` · ${r.openCount} open` : ` · ${r.notFinishedCount} nf${r.carriedCount ? ` (${r.carriedCount} c/o)` : ""}`}</span><br><span class="muted">${r.prsMerged.length} PR · ${r.reviewsCount} rev · cyc ${fmt.days(r.cycleMedianDays)}</span></div>`;
     $("#view-record").innerHTML = `
       <div class="card">
         <div class="row spread"><h2>Trailing record · ${esc(people.length)} people × ${esc(m.sprints.length)} sprints</h2>
           <div class="row"><button class="btn small" id="csvBtn">Download CSV</button><button class="btn small" id="printBtn">Print</button></div></div>
-        <div class="tbl-wrap"><table class="record"><thead><tr><th>Person</th>${m.sprints.map((s) => `<th>${esc(sprintLabel(s.key))}${m.currentSprint && s.key === m.currentSprint.key ? " ●" : ""}<br><span class="faint" style="text-transform:none;font-weight:400">${esc(fmt.date(s.start))}–${esc(fmt.date(s.end))}</span></th>`).join("")}<th>Avg / sprint</th></tr></thead>
+        <div class="tbl-wrap"><table class="record"><thead><tr><th>Person</th>${m.sprints.map((s) => `<th>${esc(sprintLabel(s.key))}${m.currentSprint && s.key === m.currentSprint.key ? " ●" : ""}${m.quality.sprints[s.key].reconstructed ? ' <span title="Part of this sprint\'s history is reconstructed rather than observed">~</span>' : ""}<br><span class="faint" style="text-transform:none;font-weight:400">${esc(fmt.date(s.start))}–${esc(fmt.date(s.end))}</span></th>`).join("")}<th>Avg / sprint</th></tr></thead>
         <tbody>
-          ${people.map((p) => `<tr class="${p.active ? "" : "inactive"}"><td><b>${esc(p.name)}</b><br><span class="faint small">@${esc(p.login)}</span></td>${m.sprints.map((s) => `<td>${cell(p.perSprint[s.key], m.currentSprint && s.key === m.currentSprint.key)}</td>`).join("")}<td class="cell">${p.trailingAvgItems == null ? "—" : `<b>${fmt.num(p.trailingAvgItems)}</b> items · ${fmt.num(p.trailingAvgPoints)}p<br><span class="faint small">past sprints</span>`}</td></tr>`).join("")}
-          <tr class="team"><td>Team (active)</td>${m.sprints.map((s) => { const t = m.team.perSprint[s.key]; return `<td class="cell"><b>${t.completedCount}</b> done · ${fmt.num(t.completedPoints)}p<br><span class="muted">${t.plannedCount} planned · ${t.notFinishedCount} nf</span><br><span class="muted">${t.prsMerged} PR · ${t.reviewsCount} rev · cyc ${fmt.days(t.cycleMedianDays)}</span></td>`; }).join("")}<td></td></tr>
+          ${people.map((p) => `<tr class="${p.active ? "" : "inactive"}"><td><b>${esc(p.name)}</b><br><span class="faint small">@${esc(p.login)}</span></td>${m.sprints.map((s) => `<td>${cell(p.perSprint[s.key])}</td>`).join("")}<td class="cell">${p.trailingAvgItems == null ? "—" : `<b>${fmt.num(p.trailingAvgItems)}</b> items · ${fmt.num(p.trailingAvgPoints)}p<br><span class="faint small">completed, past sprints</span>`}</td></tr>`).join("")}
+          <tr class="team"><td>Team (active)<br><span class="faint small">each item once</span></td>${m.sprints.map((s) => { const t = m.team.perSprint[s.key]; const cur = m.currentSprint && s.key === m.currentSprint.key; return `<td class="cell"><b>${t.completedCount}</b> done · ${fmt.num(t.completedPoints)}p<br><span class="muted">${approxMark(t.approxPlan)}${t.plannedCount} planned · ${t.finishedCount} fin${cur ? ` · ${t.openCount} open` : ` · ${t.notFinishedCount} nf`}</span><br><span class="muted">${t.prsMerged} PR · ${t.reviewsCount} rev · cyc ${fmt.days(t.cycleMedianDays)}</span></td>`; }).join("")}<td></td></tr>
         </tbody></table></div>
-        <p class="faint small" style="margin:10px 0 0">done = completed during the sprint (Status → Done, issue closed, or PR merged) · planned = in the sprint at its start or end · nf = planned but not finished in the sprint · c/o = re-planned into a later sprint · ~ = includes items inferred from the issue timeline (pre-snapshot) · cyc = median In Progress → Done.</p>
+        <p class="faint small" style="margin:10px 0 0">done = completed during the sprint (Status → Done, issue closed as completed, or PR merged) · planned = sprint items that were theirs at the end of day 1 or at the end of the sprint · fin = planned and finished by sprint end · nf = planned, still theirs, not finished · c/o = now in a later sprint · ~ = sprint not fully observed, or includes reconstructed items · cyc = median first In Progress → Done in working days. Planned = fin + nf (+ open, dropped, handed off). Days are ${esc(m.timezone)} calendar days.</p>
       </div>`;
     $("#csvBtn").addEventListener("click", () => {
       const rows = recordRows();
@@ -570,6 +629,9 @@
             <div class="kpi"><div class="v">${esc(fmt.num(meta.duration_s))}s</div><div class="l">Run time</div><div class="d">${esc(fmt.num(meta.graphql_cost))} API points · ${esc(fmt.num(meta.rate_remaining))} left</div></div>
           </div>
           ${m && m.sync.stale ? `<div class="error" style="margin-top:10px">Data is ${esc(Math.round(m.sync.staleHours))} hours old. Check the <a href="${esc(actionsUrl)}" target="_blank" rel="noopener">workflow runs</a>.</div>` : ""}
+          ${m && m.quality.gaps.length ? `<div class="notice" style="margin-top:10px"><b>Missed syncs</b><ul style="margin:6px 0 0 18px">${m.quality.gaps.map((g) => `<li class="small">No snapshot between ${esc(g.fromDate ? fmt.date(g.fromDate) : fmt.dateTime(g.from))} and ${esc(g.toDate ? fmt.date(g.toDate) : fmt.dateTime(g.to))} (${esc(Math.round((g.to - g.from) / DAY))} days). Sprint and assignee changes in that stretch are reconstructed, not observed.</li>`).join("")}</ul></div>` : ""}
+          ${m && m.quality.legacy ? `<div class="notice" style="margin-top:10px"><b>History precision:</b> <span class="small">this data was written by the previous sync, which dated each Sprint change to the day it was noticed. Push the updated <code>sync/</code> folder, <code>data/snapshot_times.json</code> and workflow, then run the sync once.</span></div>` : ""}
+          ${m && !m.quality.legacy && !m.quality.exactAssignees ? `<div class="notice" style="margin-top:10px"><b>Assignee history:</b> <span class="small">from daily snapshots (the exact assigned/unassigned events have not been fetched yet, or GitHub rejected the query — see warnings).</span></div>` : ""}
           ${(meta.warnings || []).length ? `<div class="notice" style="margin-top:10px"><b>Warnings from the last run</b><ul style="margin:6px 0 0 18px">${meta.warnings.map((w) => `<li class="small">${esc(w)}</li>`).join("")}</ul></div>` : ""}`
           : `<div class="notice">No <code>data/latest.json</code> yet. Run the sync once from the Actions tab (or the button below); the first run backfills from ${esc(state.settings.quad_start)}.</div>`}
           <div class="row" style="margin-top:12px">
@@ -602,13 +664,19 @@
       <div class="card" style="margin-top:14px">
         <details><summary>How the numbers are defined</summary>
           <ul class="defs">
-            <li><b>Completed</b>: an item whose Status became Done, whose issue was closed as completed, or whose PR was merged — credited to the sprint in which that happened, to everyone assigned.</li>
-            <li><b>Planned</b>: items whose Sprint field pointed at the sprint at its start or its end (or now, for the sprint in progress). Project 84's "DBA/DBB" iterations are mapped to the 7.x sprint containing their midpoint.</li>
-            <li><b>Not finished / carried over</b>: planned items not completed by the sprint's end; "carried over" means the Sprint field now points at a later sprint. Exact from the first daily snapshot; for earlier sprints an item that was started during the sprint and now sits in a later one is inferred (~).</li>
-            <li><b>Cycle time</b>: first Status → In Progress to the Done transition, from the issue timeline. Items that never passed through In Progress have no cycle time.</li>
-            <li><b>Review turnaround</b>: from the review request to that reviewer's first review. Team review requests can't be attributed and are ignored.</li>
+            <li><b>Days</b> are calendar days in <code>${esc(m ? m.timezone : (state.settings.timezone || "America/New_York"))}</code> (<code>timezone</code> in settings). A sprint runs from 00:00 on its first day to the end of its last day; every date on the page is shown in the same zone.</li>
+            <li><b>Completed</b>: Status became Done (timed by GitHub's own timestamp on the Status value), or the issue was closed as completed, or the PR was merged — credited to the sprint in which that happened, in full to everyone assigned at that moment (or first seen on it by the next sync, or added within two days). Being added to finished work later than that earns no credit. Issues closed as <i>not planned</i> or <i>duplicate</i>, PRs closed unmerged, and items in an ignored status are <b>dropped</b>, never completed, even though the board flips their Status to Done.</li>
+            <li><b>Planned</b> (for a person): items that were in the sprint <i>and assigned to them</i> at the end of the sprint's first day (after the board's 1 am rollover job and sprint planning) or at the end of the sprint; plus anything they completed during the sprint while it was in the sprint. "From day 1" vs "picked up later" says which. An item someone was assigned only after the sprint ended is not part of their plan for it.</li>
+            <li><b>Outcome</b> of every planned item, exactly one of: <b>finished</b> (done by sprint end), <b>not finished</b> (still theirs, not done), <b>dropped</b>, <b>handed off</b> (theirs on day 1, someone else's by the end), or <b>still open</b> while the sprint is running. Planned = the sum of these. <b>Carried over</b> = not finished and now in a later sprint.</li>
+            <li><b>Planned work finished</b> = finished ÷ (finished + not finished [+ still open]). This replaces "Done in planned sprint", which divided by completed items and so read 100% whenever nothing unplanned was finished.</li>
+            <li><b>Against the plan</b> (completed items): <i>planned</i> (in this sprint's plan), <i>late</i> (its Sprint field still pointed at an earlier sprint), <i>early</i> (planned for a later sprint), <i>unplanned</i> (no sprint). Completed = the sum of these.</li>
+            <li><b>Sprint and assignee history</b>: GitHub keeps no history of the Sprint field, but stamps each value with the time it was set. Every sync stores that stamp, so a move is dated exactly. Assignments come from the issue's assigned/unassigned events when available, otherwise from the daily snapshots, where a change is only known to lie between two syncs.</li>
+            <li><b>~</b> means not fully observed: the sprint includes days no sync was watching (before the first snapshot, or a missed stretch), or a row was reconstructed (from GitHub's stamps and the rollover job), or a change fell between two syncs either side of a sprint boundary and the item could not be placed. A number without ~ is backed by direct observation.</li>
+            <li><b>Cycle time</b>: first Status → In Progress to completion, counting working days only (Monday–Friday in the dashboard's time zone, minus <code>holidays</code> in settings). Items that never passed through In Progress have none and are left out of the median (the card says how many were included).</li>
+            <li><b>Reviews given</b>: reviews submitted on PRs they did not author, each submission counted. <b>Review turnaround</b>: from a request addressed to them personally until their first review after it, counting working days only; one sample per answered request. Team requests can't be attributed. PRs opened by bots (renovate, github-actions, dependabot) are left out of turnaround and of "waiting on their review" — their requests are automatic — but a review given on one still counts.</li>
+            <li><b>Team totals</b> count each item once. Per-person numbers credit every assignee in full, so they add up to more than the team total when work is shared.</li>
             <li><b>Quiet</b>: no PRs opened/merged, reviews submitted, or status changes on their items in the last N working days (as of the last sync). Comments and commits are not synced, so a quiet flag is a prompt to look, not a verdict.</li>
-            <li><b>Not included</b>, by design: commit counts, lines of code, work outside projects 13 and 84.</li>
+            <li><b>Not included</b>, by design: commit counts, lines of code, PRs in repositories that are not in settings, work outside projects 13 and 84.</li>
           </ul>
         </details>
       </div>`;

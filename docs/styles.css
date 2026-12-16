@@ -175,3 +175,9 @@ details .defs li { margin-bottom: 4px; }
   body { background: #fff; }
   .card { break-inside: avoid; box-shadow: none; }
 }
+
+/* audit 2026-12: what the page can vouch for, and outcome emphasis in the planned table */
+.notice.quality { background: var(--warn-soft); font-size: 12.5px; line-height: 1.45; margin: 14px 0 0; }
+b.ok { color: var(--ok); font-weight: 600; }
+b.warn { color: var(--warn); font-weight: 600; }
+.kpi[title] { cursor: help; }

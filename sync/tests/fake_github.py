@@ -67,6 +67,9 @@ class FakeGitHub:
         self.items = {13: [], 84: []}
         self.prs = {"HHS/simpler-grants-gov": [], "HHS/smarter-grants-management": []}
         self.timelines = {}
+        self.assigns = {}
+        self.truncate_items_at = None   # set to N to simulate GitHub ending pagination early (as on 2026-10-22)
+        self.fail_assign_query = False  # set to simulate GitHub rejecting the assignment-events query
         self._n = 1000
         self._build()
 
@@ -194,6 +197,8 @@ class FakeGitHub:
             },
         }
         self.items[proj].append(node)
+        self.assigns[content_id] = [{"__typename": "AssignedEvent", "createdAt": iso(created + dt.timedelta(minutes=30)),
+                                     "assignee": {"__typename": "User", "login": login}}]
         self.timelines[content_id] = [
             {"__typename": "AddedToProjectV2Event", "createdAt": iso(created + dt.timedelta(hours=1)), "project": {"number": proj}},
         ] + [
@@ -275,7 +280,7 @@ class FakeGitHub:
         self.prs[repo].append(node)
 
     # ------------------------------------------------------------------ gql dispatch
-    def gql(self, query: str, variables=None, *, allow_partial=True):
+    def gql(self, query: str, variables=None, *, allow_partial=True, max_wait=None):
         self.calls += 1
         self.cost_used += 1
         v = variables or {}
@@ -311,8 +316,9 @@ class FakeGitHub:
             start = int(v.get("cursor") or 0)
             page = items[start:start + 100]
             nxt = start + 100
+            more = nxt < len(items) and not (self.truncate_items_at is not None and nxt >= self.truncate_items_at)
             return {"organization": {"projectV2": {"items": {
-                "pageInfo": {"hasNextPage": nxt < len(items), "endCursor": str(nxt)},
+                "pageInfo": {"hasNextPage": more, "endCursor": str(nxt)},
                 "totalCount": len(items), "nodes": page}}}, "rateLimit": rl}
         if "pullRequests(first" in query:
             repo = f"{v['owner']}/{v['name']}"
@@ -322,6 +328,11 @@ class FakeGitHub:
             nxt = start + 40
             return {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": nxt < len(prs), "endCursor": str(nxt)},
                                                     "nodes": page}}, "rateLimit": rl}
+        if "ASSIGNED_EVENT" in query:
+            if self.fail_assign_query:
+                raise RuntimeError("GraphQL errors: [{\"message\": \"Field 'assignee' doesn't exist\"}]")
+            return {"nodes": [{"__typename": "Issue", "id": cid, "timelineItems": {"pageInfo": {"hasNextPage": False}, "nodes": self.assigns.get(cid, [])}}
+                              for cid in v["ids"]], "rateLimit": rl}
         if "nodes(ids" in query:
             out = []
             for cid in v["ids"]:

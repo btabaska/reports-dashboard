@@ -21,9 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync  # noqa: E402
 from fake_github import FakeGitHub, TODAY, DEMO_ROSTER  # noqa: E402
 
+REAL_GITHUB = sync.GitHub
+
 
 def run_sync(workdir: Path, fake: FakeGitHub, *extra: str) -> dict:
     sync.GitHub = lambda token: fake  # type: ignore[assignment]
+    sync.utcnow = lambda: fake.today + dt.timedelta(minutes=5)   # the fake board's "now", so runs are reproducible
+    sync.RETRY_WAIT_S = 0
     os.environ["GH_TOKEN"] = "fake"
     cwd = os.getcwd()
     os.chdir(workdir)
@@ -69,6 +73,17 @@ def main() -> None:
     assert latest["meta"]["snapshot_count"] == 1
     assert latest["meta"]["timeline_items"] == len({i["content_id"] for i in items if i["type"] != "draft"})
     assert any("not in settings" not in w for w in latest["meta"]["warnings"]) or True
+    # exact timelines: every item says which sprint it was in and who had it, and since when
+    assert latest["meta"]["schema_version"] == 2
+    assert latest["meta"]["snapshots"] == [{"date": latest["meta"]["snapshot_date"], "at": latest["meta"]["snapshots"][0]["at"]}]
+    assert all(isinstance(i.get("sprint_tl"), list) and isinstance(i.get("assignee_tl"), list) for i in items)
+    one = next(i for i in items if i["sprint"] and i["sprint"]["key"] and i["assignees"])
+    assert one["sprint_tl"][-1][:2] == [one["sprint_updated_at"], one["sprint"]["key"]] and one["sprint_tl"][-1][2] == "x", one["sprint_tl"]
+    assert one["assignee_tl"][-1][1] == sorted(a.lower() for a in one["assignees"]) and one["assignee_tl"][-1][2] == "x", one["assignee_tl"]
+    assert latest["meta"]["assignee_history_exact"] == len(items), "assignment events should cover every item"
+    snap1 = json.loads((tmp / "data" / "snapshots" / f"{latest['meta']['snapshot_date']}.json").read_text())
+    assert snap1.get("at") and all("spu" in v and "su" in v for v in snap1["items"].values()), "snapshots must store the sync time and the Sprint/Status timestamps"
+    assert (tmp / "data" / "assign_events.json").exists()
     print(f"run 1 OK: {len(items)} items, {len(prs)} PRs, {len(hist)} history events, "
           f"{len(latest['sprints'])} sprints, warnings={latest['meta']['warnings']}")
 
@@ -83,6 +98,7 @@ def main() -> None:
     restatus = next(i for i in items if i["status"] == "Done" and i["id"] not in (moved["id"], repointed["id"]))
     snap["items"][restatus["id"]]["s"] = "In Review"              # covered by timeline -> must NOT produce a snapshot event
     snap["date"] = yesterday
+    snap["at"] = f"{yesterday}T10:00:00Z"
     (tmp / "data" / "snapshots" / f"{yesterday}.json").write_text(json.dumps(snap))
     # pretend the last success was yesterday so the incremental path is exercised
     meta_prev = json.loads((tmp / "data" / "latest.json").read_text())
@@ -100,7 +116,82 @@ def main() -> None:
     ev = [e for e in hist2 if e["item"] == restatus["id"] and e["f"] == "status" and e["src"] == "snapshot"]
     assert not ev, "snapshot status diff should be suppressed when timeline history exists"
     assert fake2.calls < fake.calls, "incremental run should make fewer calls than the first run"
+    moved2 = next(i for i in latest2["items"] if i["id"] == moved["id"])
+    assert [e[1] for e in moved2["sprint_tl"]][-2:] == ["7.2", "7.3"], moved2["sprint_tl"]
     print(f"run 2 OK: {len(hist2)} history events, incremental calls {fake2.calls} < full {fake.calls}")
+
+    # ---- --rebuild (no network) reproduces exactly what the sync derived
+    before = {i["id"]: (i["sprint_tl"], i["assignee_tl"]) for i in latest2["items"]}
+    sync.GitHub = None  # type: ignore[assignment]  # any network use would now blow up
+    cwd = os.getcwd(); os.chdir(tmp)
+    try:
+        argv = sys.argv; sys.argv = ["sync.py", "--rebuild"]; rc = sync.main(); sys.argv = argv
+    finally:
+        os.chdir(cwd)
+    assert rc == 0
+    rebuilt = json.loads((tmp / "data" / "latest.json").read_text())
+    assert {i["id"]: (i["sprint_tl"], i["assignee_tl"]) for i in rebuilt["items"]} == before, "--rebuild changed the timelines"
+    assert rebuilt["history"] == latest2["history"]
+    print("rebuild OK: identical timelines and history without touching the network")
+
+    # ---- a truncated item list must fail the run and leave the published data untouched
+    fake3 = FakeGitHub()
+    fake3.truncate_items_at = 100
+    stamp = (tmp / "data" / "latest.json").read_text()
+    try:
+        run_sync(tmp, fake3)
+        raise AssertionError("a partial board was accepted")
+    except sync.IncompleteFetch as e:
+        assert "refusing to publish a partial board" in str(e)
+    assert (tmp / "data" / "latest.json").read_text() == stamp, "data was written despite the incomplete fetch"
+    print("truncated fetch OK: run refused, nothing written")
+
+    # ---- if GitHub rejects the assignment-events query the sync still succeeds, on snapshot-based history
+    fake4 = FakeGitHub()
+    fake4.fail_assign_query = True
+    (tmp / "data" / "assign_events.json").unlink()
+    latest4 = run_sync(tmp, fake4, "--full")
+    assert any("assignment events could not be fetched" in w for w in latest4["meta"]["warnings"]), latest4["meta"]["warnings"]
+    assert latest4["meta"]["assignee_history_exact"] == 0 and all(i["assignee_tl"] for i in latest4["items"])
+    assert not (tmp / "data" / "assign_events.json").exists()
+    print("assignment-query failure OK: warning recorded, snapshot-based assignee history used")
+
+    # ---- old snapshots (no sync time, no Sprint timestamps) + the times recovered from git history
+    legacy = {"date": "2026-09-20", "items": {moved["id"]: {"s": "Todo", "sp": "7.1", "spt": "Sprint 7.1", "p": 3, "a": ["ada-lin"], "st": "OPEN", "pr": 13}}}
+    snaps = [dict(legacy), {"date": "2026-09-21", "at": "2026-09-21T10:00:00Z", "items": {moved["id"]: {"s": "Todo", "sp": "7.2", "spu": "2026-09-20T18:30:00Z", "a": ["ada-lin"]}}}]
+    sync.apply_snapshot_times(snaps, {"snapshots": {"2026-09-20": {"at": "2026-09-20T15:00:00Z", "spu": {moved["id"]: "2026-09-02T06:25:10Z"}}}})
+    assert snaps[0]["at"] == "2026-09-20T15:00:00Z" and snaps[0]["items"][moved["id"]]["spu"] == "2026-09-02T06:25:10Z"
+    tl = sync.sprint_timeline([(sync._obs_time(s), s["items"][moved["id"]]["sp"], s["items"][moved["id"]]["spu"]) for s in snaps])
+    assert tl == [["2026-09-02T06:25:10Z", "7.1", "x"], ["2026-09-20T18:30:00Z", "7.2", "x"]], tl
+    # a three-week hole between two snapshots: the old value is flagged unobserved, the change keeps its exact time
+    T = sync.parse_dt
+    tl = sync.sprint_timeline([(T("2026-11-06T17:17:27Z"), "7.7", "2026-11-05T17:09:42Z"), (T("2026-11-30T23:14:26Z"), "7.8", "2026-11-19T19:56:24Z")])
+    assert tl == [["2026-11-05T17:09:42Z", "7.7", "x"], ["2026-11-06T17:17:28Z", "7.7", "u"], ["2026-11-19T19:56:24Z", "7.8", "x"]], tl
+    # rollover inference: seen in 7.5 before the hole, rolled into 7.7 by the job after it -> carried through 7.6
+    spr = [{"key": k, "start": d} for k, d in (("7.5", "2026-10-28"), ("7.6", "2026-11-11"), ("7.7", "2026-11-25"))]
+    rolls = {"7.6": "2026-11-11T06:13:00Z", "7.7": "2026-11-25T06:13:00Z"}
+    base = sync.sprint_timeline([(T("2026-11-06T17:17:27Z"), "7.5", "2026-10-13T16:26:52Z"), (T("2026-11-30T23:14:26Z"), "7.7", "2026-11-25T06:13:46Z")])
+    got = sync.infer_rollovers(base, rolls, spr, "2026-09-23T14:12:18Z")
+    assert got == [["2026-10-13T16:26:52Z", "7.5", "x"], ["2026-11-06T17:17:28Z", "7.5", "i"], ["2026-11-11T06:13:00Z", "7.6", "i"], ["2026-11-25T06:13:46Z", "7.7", "x"]], got
+    # an item missing from one day's snapshot is compared with the last day it was seen, not treated as new
+    ev = sync.history_from_snapshots([{"date": "2026-10-21", "items": {"X": {"sp": "7.4", "s": "Todo", "p": 1, "a": []}}}, {"date": "2026-10-22", "items": {}},
+                                      {"date": "2026-10-23", "items": {"X": {"sp": "7.4", "s": "Todo", "p": 1, "a": []}}}], set())
+    assert ev == [], ev
+    # assignees: exact from events when they replay to today's assignees, else from snapshots
+    a = sync.assignee_timeline([], [{"at": "2026-12-01T00:00:00Z", "type": "assigned", "who": "Mq"}, {"at": "2026-12-11T00:00:00Z", "type": "assigned", "who": "my"}], "2026-10-30T00:00:00Z", ["my", "MQ"])
+    assert a == [["2026-10-30T00:00:00Z", [], "x"], ["2026-12-01T00:00:00Z", ["mq"], "x"], ["2026-12-11T00:00:00Z", ["mq", "my"], "x"]], a
+    a = sync.assignee_timeline([(T("2026-12-08T21:51:00Z"), ["mq"]), (T("2026-12-10T00:43:00Z"), ["mq", "my"])], [{"at": "2026-12-01T00:00:00Z", "type": "assigned", "who": "mq"}], None, ["my", "mq"])
+    # ...and a change seen by a snapshot records the previous snapshot's time: it happened between the two
+    assert a == [[None, ["mq"], "a"], ["2026-12-08T21:51:00Z", ["mq"], "o"], ["2026-12-10T00:43:00Z", ["mq", "my"], "o", "2026-12-08T21:51:00Z"]], a
+    # a Sprint value cleared to "none" has no timestamp of its own: observed, with its window
+    tl = sync.sprint_timeline([(T("2026-12-08T21:51:00Z"), "7.7", "2026-11-25T06:13:46Z"), (T("2026-12-10T00:43:00Z"), None, None)])
+    assert tl == [["2026-11-25T06:13:46Z", "7.7", "x"], ["2026-12-10T00:43:00Z", None, "o", "2026-12-08T21:51:00Z"]], tl
+    # a snapshot with no recorded time was taken "no later than the end of that UTC day"
+    assert sync._obs_time({"date": "2026-10-14"}) == T("2026-10-14T23:59:59Z")
+    # an optional request gives up instead of sleeping through a rate limit
+    import inspect
+    assert "max_wait" in inspect.signature(REAL_GITHUB.gql).parameters and "max_wait=60" in inspect.getsource(sync.fetch_assign_events)
+    print("timeline builders OK: exact times, unobserved stretches, rollover inference, carry-forward, assignee replay")
 
     # ---- workflow YAML sanity
     try:

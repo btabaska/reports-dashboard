@@ -1,6 +1,8 @@
 {
   "org": "HHS",
   "quad_start": "2026-09-02",
+  "timezone": "America/New_York",
+  "holidays": [],
   "projects": [
     {
       "number": 13,
@@ -46,5 +48,5 @@
     "stale_sync_hours": 36
   },
   "sprint_teams": ["Apply", "Discovery & Ops"],
-  "bots": ["github-actions[bot]", "renovate[bot]", "dependabot[bot]"]
+  "bots": ["github-actions", "renovate", "dependabot", "copilot-pull-request-reviewer", "copilot-swe-agent"]
 }
