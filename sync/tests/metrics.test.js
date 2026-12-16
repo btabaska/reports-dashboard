@@ -326,6 +326,53 @@ assert.strictEqual(x.progress, null);
 assert.ok(x.people.every((p) => Object.values(p.perSprint).every((r) => r.openCount === 0 && !r.isCurrent)));
 // (h) an empty roster is fine
 assert.strictEqual(M.compute(latest2, { people: [] }, settings, NOW2, NOW2).people.length, 0);
+// (j) carry-over badges: one per earlier sprint the ticket was carried out of, with whose it was then
+const carry = (r, id) => entry(r, id).carriedFrom;
+assert.deepStrictEqual(carry(my.perSprint["7.8"], "J5"), [{ key: "7.7", approx: false, mine: true }], "her unfinished item from 7.7");
+assert.deepStrictEqual(carry(my.perSprint["7.8"], "J3"), [{ key: "7.7", approx: false, mine: false }], "the ticket was carried out of 7.7, but it was not hers then");
+assert.deepStrictEqual(carry(my.perSprint["7.8"], "J4"), [], "never in 7.6 or 7.7 while they ran: nothing was carried over");
+assert.deepStrictEqual(carry(r77, "J1"), [{ key: "7.6", approx: false, mine: true }]);
+assert.deepStrictEqual(carry(r77, "J2"), [], "created in 7.7");
+assert.deepStrictEqual(carry(k77, "J11"), [{ key: "7.6", approx: true, mine: true }], "carried out of 7.6 across the unobserved stretch: marked ~");
+x = mk([it2({ id: "K9", assignees: ["al"], status: "In Progress", status_updated_at: "2026-11-12T15:00:00Z", sprint: s2("7.8"), assignee_tl: [["2026-10-30T00:00:00Z", ["al"], "x"]],
+  sprint_tl: [["2026-11-11T06:13:00Z", "7.6", "x"], ["2026-11-25T06:13:46Z", "7.7", "x"], ["2026-12-09T06:16:07Z", "7.8", "x"]] })]);
+checkInvariants(x, "carried twice");
+assert.deepStrictEqual(x.people[0].perSprint["7.8"].planned[0].carriedFrom.map((c) => c.key), ["7.6", "7.7"], "carried from 7.6 into 7.7 and again into 7.8: two badges");
+assert.deepStrictEqual(x.people[0].perSprint["7.7"].planned[0].carriedFrom.map((c) => c.key), ["7.6"]);
+assert.deepStrictEqual(x.people[0].perSprint["7.6"].planned[0].carriedFrom, []);
+// (k) the Average tab: ended sprints only, totals = sums, averages = total / sprints, the rate pooled, medians over everything
+const ov = my.overall;
+assert.deepStrictEqual(ov.sprintKeys, ["7.6", "7.7"], "the running sprint 7.8 is not in the average");
+assert.strictEqual(ov.sprints, 2);
+assert.strictEqual(ov.total.completedCount, r76.completedCount + r77.completedCount);
+assert.strictEqual(ov.total.completedCount, 4);
+assert.strictEqual(ov.total.completedPoints, 13);
+assert.strictEqual(ov.perSprint.completedCount, 2);
+assert.strictEqual(ov.perSprint.completedPoints, 6.5);
+assert.strictEqual(ov.total.plannedCount, r76.plannedCount + r77.plannedCount);
+assert.strictEqual(ov.total.finishedCount, 4, "J6 in 7.6; J1, J2, J9 in 7.7");
+assert.strictEqual(ov.total.notFinishedCount, 2, "J1 in 7.6; J5 in 7.7");
+assert.strictEqual(ov.finishRate, 4 / 6, "pooled: 4 finished of 6 kept, not the mean of 50% and 75%");
+assert.notStrictEqual(ov.finishRate, (r76.finishRate + r77.finishRate) / 2);
+assert.strictEqual(ov.total.reviewsCount, 2);
+assert.strictEqual(ov.reviewedPrCount, 1);
+assert.strictEqual(ov.reviewTurnaroundSample, 1);
+assert.strictEqual(ov.reviewTurnaroundMedianH, 6);
+assert.strictEqual(ov.cycleSample, 2, "J1 and J2 passed through In Progress");
+assert.strictEqual(ov.cycleMedianDays, M.median([entry(r77, "J1").f.cycleDays, entry(r77, "J2").f.cycleDays]));
+assert.strictEqual(my.trailingAvgItems, ov.perSprint.completedCount, "the Trailing record's average is the same number");
+assert.strictEqual(ov.approxPlan, true, "7.6 and 7.7 overlap the unobserved stretch, so the averaged plan numbers carry a ~");
+// someone who joined on day 10 of 7.6: that sprint is listed but not averaged
+const late = M.compute(latest2, { people: [{ name: "My", login: "my", since: "2026-11-20", active: true }] }, settings, NOW2, NOW2).people[0];
+assert.deepStrictEqual(late.overall.sprintKeys, ["7.7"]);
+assert.deepStrictEqual(late.overall.partialKeys, ["7.6"]);
+assert.strictEqual(late.overall.perSprint.completedCount, 3);
+// nobody has an average before a full sprint of theirs has ended
+const fresh = M.compute(latest2, { people: [{ name: "My", login: "my", since: "2026-12-01", active: true }] }, settings, NOW2, NOW2).people[0];
+assert.strictEqual(fresh.overall.sprints, 0);
+assert.strictEqual(fresh.overall.perSprint, null);
+assert.strictEqual(fresh.overall.finishRate, null);
+assert.strictEqual(fresh.trailingAvgItems, null);
 // (i) working time
 const ck = M.makeClock("America/New_York", ["2026-11-26"]);
 const wh = (a, b) => ck.workingMs(Date.parse(a), Date.parse(b)) / M.HOUR;

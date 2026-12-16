@@ -140,6 +140,12 @@ tests fail if a card and its table can ever disagree (`sync/tests/invariants.js`
   1, someone else's by the end), or **still open** while the sprint is running.
   *Planned = the sum of these.* **Carried over** = not finished and now in a later
   sprint.
+* **Carry-over from …** – in the planned table's *Theirs since* column, one badge for
+  each earlier sprint the ticket was carried out of: it was in that sprint's plan (in
+  the sprint at the end of its first day or at its end) and was still neither done nor
+  dropped when that sprint ended. Amber when it was this person's unfinished item in
+  that sprint, grey when the ticket was carried over but belonged to someone else
+  then; a `~` in the badge means that part of the history is reconstructed.
 * **Planned work finished** – finished ÷ (finished + not finished [+ still open]).
   This replaced "Done in planned sprint", which divided on-plan completions by *all
   completions* and therefore read 100% for anyone who finished nothing unplanned, no
@@ -170,6 +176,17 @@ tests fail if a card and its table can ever disagree (`sync/tests/invariants.js`
   opened by bots (`bots` in settings; GraphQL logins, e.g. `renovate`) are left out of
   turnaround and of *waiting on their review* – those requests are automatic – and are
   listed separately instead; a review given on one still counts.
+* **Average** (the first chip in the People view) – every ended sprint the person was
+  on the team for from its first day, taken together. The sprint in progress, and a
+  sprint they joined part-way through, are listed but not averaged. *Per sprint* cards
+  are the total divided by the number of sprints. *Planned work finished* is pooled
+  (total finished ÷ total finished + not finished) rather than an average of
+  percentages, so a two-item sprint does not weigh as much as a ten-item one. Cycle
+  time and review turnaround are medians over every item and every answered request.
+  The sprint-by-sprint table under the cards holds every number that went in, with a
+  Total and an Average row; below it are *Right now*, the plan for the sprint in
+  progress, and what the previous sprint delivered. The Trailing record's *Avg /
+  sprint* column uses the same sprints.
 * **Team totals** count each item once. Per-person numbers credit every assignee in
   full, so they sum to more than the team total when work is shared.
 * **Flags** – *Quiet* (no PRs opened/merged, reviews, or status changes on their

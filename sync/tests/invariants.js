@@ -54,6 +54,34 @@ function checkInvariants(m, label) {
       for (const x of r.prsMerged) ok(x.author.toLowerCase() === p.login.toLowerCase(), `${at} merged PR not theirs`);
       for (const v of r.reviews) ok(v.pr.author.toLowerCase() !== p.login.toLowerCase(), `${at} review on own PR counted`);
     }
+    // the Average tab: totals are sums of exactly the sprints it lists; averages are total / sprints; the rate is pooled
+    const o = p.overall, avgRows = o.sprintKeys.map((k) => p.perSprint[k]);
+    const add = (pick) => avgRows.reduce((a, r) => a + pick(r), 0);
+    ok(o.sprints === avgRows.length && avgRows.every((r) => r.active && !r.isCurrent), `${p.login} average includes a running sprint or one before their start`);
+    ok(o.partialKeys.every((k) => !o.sprintKeys.includes(k) && p.perSprint[k].active && !p.perSprint[k].isCurrent), `${p.login} partial sprints overlap the averaged ones`);
+    ok(m.pastSprints.filter((s) => p.perSprint[s.key].active).length === o.sprints + o.partialKeys.length, `${p.login} an ended sprint is neither averaged nor listed as partial`);
+    for (const k of ["completedCount", "completedPoints", "plannedCount", "plannedPoints", "finishedCount", "finishedPoints", "notFinishedCount", "notFinishedPoints", "carriedCount", "droppedCount", "handedOffCount", "reviewsCount", "changesRequested"])
+      ok(Math.abs(o.total[k] - add((r) => r[k])) < 1e-9, `${p.login} average total ${k} is not the sum of its sprints`);
+    ok(o.total.prsMerged === add((r) => r.prsMerged.length) && o.total.prsOpened === add((r) => r.prsOpened.length), `${p.login} average PR totals`);
+    ok(o.sprints ? Object.keys(o.total).every((k) => Math.abs(o.perSprint[k] - o.total[k] / o.sprints) < 1e-12) : o.perSprint === null, `${p.login} per-sprint averages are not total / sprints`);
+    const keptO = o.total.finishedCount + o.total.notFinishedCount;
+    ok(o.liveCount === keptO && (keptO ? Math.abs(o.finishRate - o.total.finishedCount / keptO) < 1e-12 : o.finishRate === null), `${p.login} pooled finish rate`);
+    ok(o.cycleSample === add((r) => r.cycleSample) && o.reviewTurnaroundSample === add((r) => r.reviewTurnaroundSample) && o.cycleSample <= o.total.completedCount, `${p.login} average sample sizes`);
+    ok((p.trailingAvgItems === null) === (o.sprints === 0) && (o.sprints === 0 || Math.abs(p.trailingAvgItems - o.perSprint.completedCount) < 1e-12), `${p.login} Trailing record average differs from the Average tab`);
+    ok(o.approxPlan === avgRows.some((r) => r.approxPlan) && o.approxCompleted === avgRows.some((r) => r.approxCompleted), `${p.login} average shown as exact though a sprint in it is not`);
+    // carry-over badges: only earlier sprints, in order, each one a sprint the item really left unfinished
+    const order = m.sprints.map((s) => s.key);
+    for (const s of m.sprints) for (const e of p.perSprint[s.key].planned) {
+      const at = `${p.login} ${s.key} #${e.f.item.number}`, keys = e.carriedFrom.map((c) => c.key);
+      ok(keys.every((k, i) => order.indexOf(k) >= 0 && order.indexOf(k) < order.indexOf(s.key) && (i === 0 || order.indexOf(keys[i - 1]) < order.indexOf(k))), `${at} carry-over badges out of order or not earlier`);
+      for (const c of e.carriedFrom) {
+        const x = m.sprints.find((y) => y.key === c.key), then = p.perSprint[c.key].planned.find((q) => q.f === e.f);
+        ok(!(e.f.completedAt != null && e.f.completedAt <= x.t1), `${at} badged as carried from ${c.key} but it was done by then`);
+        ok(c.mine === (!!then && then.outcome === "not_finished"), `${at} carry-over from ${c.key}: "theirs then" disagrees with that sprint's table`);
+      }
+      // ...and nothing they left unfinished earlier is missing from the badges
+      for (const x of m.sprints) { if (x.key === s.key) break; if (p.perSprint[x.key].notFinished.some((q) => q.f === e.f)) ok(keys.includes(x.key), `${at} was their unfinished item in ${x.key} but has no carry-over badge for it`); }
+    }
     // an item is completed in at most one sprint
     const seen = new Map();
     for (const s of m.sprints) for (const f of p.perSprint[s.key].completed) { ok(!seen.has(f.item.id), `${p.login} #${f.item.number} completed in both ${seen.get(f.item.id)} and ${s.key}`); seen.set(f.item.id, s.key); }

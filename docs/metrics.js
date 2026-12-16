@@ -484,7 +484,22 @@
           const ref = A ? s.commit : B ? eT : f.completedAt;
           const a1 = how === "inferred" ? null : f.inSprintSince(s.key, ref), a2 = how === "inferred" ? null : f.assignedSince(login, ref);
           const since = a1 == null && a2 == null ? null : Math.max(a1 == null ? -Infinity : a1, a2 == null ? -Infinity : a2);
-          planned.push({ f, how, approx, outcome, since, early: outcome === "finished" && f.completedAt < s.t0 });
+          // Which earlier sprints this ticket was carried out of: it was in that sprint's plan (in the sprint at
+          // the end of its day 1 or at its end) and was still neither done nor dropped when that sprint ended -
+          // or it is listed as this person's unfinished item there (which includes the rows reconstructed
+          // for sprints nobody recorded). `mine` says whether it was theirs in that sprint or someone else's.
+          const carriedFrom = [];
+          for (const x of sprints) {
+            if (x.t0 >= s.t0) break;
+            const m1 = f.inSprintAt(x.key, x.commit), m2 = f.inSprintAt(x.key, x.t1);
+            const inPlan = yes(m1) || yes(m2);
+            const then = perSprint[x.key].planned.find((e) => e.f === f);
+            const mine = !!then && then.outcome === "not_finished";
+            if (!inPlan && !mine) continue;
+            if (!mine && ((f.completedAt != null && f.completedAt <= x.t1) || (f.droppedAt != null && f.droppedAt <= x.t1))) continue;
+            carriedFrom.push({ key: x.key, approx: inPlan ? m1 !== "yes" && m2 !== "yes" : true, mine });
+          }
+          planned.push({ f, how, approx, outcome, since, carriedFrom, early: outcome === "finished" && f.completedAt < s.t0 });
         }
         const plannedIds = new Set(planned.map((e) => e.f.item.id));
         const by = (o) => planned.filter((e) => e.outcome === o);
@@ -538,12 +553,12 @@
           unpointedCompleted: completed.filter((f) => typeof f.item.points !== "number").length,
           completedTag, onPlanCount: tagCount("planned"), lateCount: tagCount("late"), earlyCount: tagCount("early"), unplannedCount: tagCount("unplanned"),
           carryoverRatio: !isCurrent && finished.length + notFinished.length ? notFinished.length / (finished.length + notFinished.length) : null,
-          cycleMedianDays: median(cycle), cycleSample: cycle.length,
+          cycleMedianDays: median(cycle), cycleSample: cycle.length, cycleDaysList: cycle,
           prsMerged: merged, prsOpened: opened,
           reviews, reviewsCount: reviews.length, reviewedPrCount: reviewedPrs.size,
           approvals: reviews.filter((r) => r.state === "APPROVED").length,
           changesRequested: reviews.filter((r) => r.state === "CHANGES_REQUESTED").length,
-          reviewTurnaroundMedianH: median(turnaround), reviewTurnaroundSample: turnaround.length,
+          reviewTurnaroundMedianH: median(turnaround), reviewTurnaroundSample: turnaround.length, reviewTurnaroundH: turnaround,
         };
       }
 
@@ -577,8 +592,40 @@
 
       // ---- trailing & flags
       const pastActive = pastSprints.filter((s) => perSprint[s.key].active);
-      const trailingAvgPoints = pastActive.length ? sum(pastActive, (s) => perSprint[s.key].completedPoints) / pastActive.length : null;
-      const trailingAvgItems = pastActive.length ? sum(pastActive, (s) => perSprint[s.key].completedCount) / pastActive.length : null;
+      // A per-sprint average only means something over sprints they were there for from the start. Someone
+      // who joined on day 13 of a sprint did not have a zero sprint, so a sprint they joined after its
+      // first day is shown but not averaged.
+      const pastFull = pastActive.filter((s) => sinceT == null || sinceT <= s.commit);
+      const trailingAvgPoints = pastFull.length ? sum(pastFull, (s) => perSprint[s.key].completedPoints) / pastFull.length : null;
+      const trailingAvgItems = pastFull.length ? sum(pastFull, (s) => perSprint[s.key].completedCount) / pastFull.length : null;
+
+      // ---- every ended sprint they were on the team for from its start, taken together (the "Average" tab).
+      // Totals are plain sums of the per-sprint numbers and averages are total / sprints, so both can be
+      // checked against the sprint-by-sprint table. The finish rate is pooled (total finished / total
+      // planned-and-kept), not an average of percentages, and the two medians are taken over every item
+      // and every answered review request, not over the per-sprint medians. The sprint in progress is left out.
+      const ended = pastFull.map((s) => perSprint[s.key]);
+      const SUMMED = ["completedCount", "completedPoints", "unpointedCompleted", "onPlanCount", "lateCount", "earlyCount", "unplannedCount",
+        "plannedCount", "plannedPoints", "plannedAtStart", "finishedCount", "finishedPoints", "notFinishedCount", "notFinishedPoints",
+        "carriedCount", "droppedCount", "handedOffCount", "inferredCount", "uncertainCount", "reviewsCount", "changesRequested", "approvals"];
+      const totals = {};
+      for (const k of SUMMED) totals[k] = sum(ended, (r) => r[k]);
+      totals.prsMerged = sum(ended, (r) => r.prsMerged.length);
+      totals.prsOpened = sum(ended, (r) => r.prsOpened.length);
+      const cycleAll = ended.flatMap((r) => r.cycleDaysList), turnaroundAll = ended.flatMap((r) => r.reviewTurnaroundH);
+      const keptCount = totals.finishedCount + totals.notFinishedCount, keptPoints = totals.finishedPoints + totals.notFinishedPoints;
+      const overall = {
+        sprintKeys: ended.map((r) => r.key), sprints: ended.length, total: totals,
+        partialKeys: pastActive.filter((s) => !pastFull.includes(s)).map((s) => s.key),   // joined part-way through: shown, not averaged
+        perSprint: ended.length ? Object.fromEntries(Object.keys(totals).map((k) => [k, totals[k] / ended.length])) : null,
+        liveCount: keptCount, livePoints: keptPoints,
+        finishRate: keptCount ? totals.finishedCount / keptCount : null,
+        reviewedPrCount: new Set(ended.flatMap((r) => r.reviews.map((v) => v.pr.id))).size,
+        cycleMedianDays: median(cycleAll), cycleSample: cycleAll.length,
+        reviewTurnaroundMedianH: median(turnaroundAll), reviewTurnaroundSample: turnaroundAll.length,
+        approxPlan: ended.some((r) => r.approxPlan), approxCompleted: ended.some((r) => r.approxCompleted),
+        approxSprints: ended.filter((r) => r.approxPlan).map((r) => r.key),
+      };
       const cur = currentSprint ? perSprint[currentSprint.key] : null;
       const lastPast = pastActive.length ? perSprint[pastActive[pastActive.length - 1].key] : null;
       const flags = [];
@@ -603,7 +650,7 @@
         login: p.login, name: p.name || p.login, since: p.since || null, active: p.active !== false, notes: p.notes || "", team: p.team || "",
         projects, perSprint,
         current: { inFlight, blocked, openPrs, pendingReviews, pendingBotReviews, wip, activeDates: [...activeDates].sort(), lastActivity: lastActivity || null },
-        trailingAvgPoints, trailingAvgItems, flags, itemCount: mine.length,
+        trailingAvgPoints, trailingAvgItems, overall, flags, itemCount: mine.length,
       };
     }
 
