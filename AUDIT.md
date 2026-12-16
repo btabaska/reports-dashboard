@@ -8,9 +8,10 @@ makes and either defend it or fix it.
 page. Two of the five "not finished" items were not that person's planned work in 7.7
 at all, and across the quad the planned / not-finished numbers were wrong in 42 of the
 67 person-sprints that have any data. Completed counts, PR counts, review counts and
-cycle times held up, with small corrections. Everything found is fixed in this commit
-except what only a sync can repair (see *What you need to do*). No per-person numbers
-are in this file because the repository is publicly readable (finding 0).
+cycle times held up, with small corrections. Everything found is fixed, and the full
+re-sync that completed the repair ran the same day (see *After the full re-sync*). No
+per-person numbers are in this file because the repository is publicly readable
+(finding 0).
 
 The page now also says how sure it is. A number with `~` in front comes from a sprint
 that was not fully observed; a number without one rests on direct observation only.
@@ -31,10 +32,13 @@ that was not fully observed; a number without one rests on direct observation on
 | Waiting on their review (3), oldest 114d, and the "Review backlog" flag | **Wrong** | All three are Renovate dependency PRs that auto-request reviewers. Bots were meant to be ignored, but the setting said `renovate[bot]` and GraphQL reports `renovate`, so the filter never matched. No teammate is waiting on a review. |
 | Planned-but-not-finished rows "done Dec 10 / Dec 11" | Defended, clarified | True, and those items were also carried to 7.8; the old column showed one fact or the other. Now "not finished · carried to 7.8 · done Dec 10". |
 
-The fixed page shows this sprint as ~5 planned, ~3 not finished, ~40%. The `~` is there
-because no sync ran during its first six days (Nov 25–30), so an item that was theirs
-on day 1 and gone by Nov 30 could not have been seen. The five rows themselves were
-each observed directly.
+Before the re-sync the fixed page showed this sprint as ~5 planned, ~3 not finished,
+~40%, with the `~` there because no sync ran during its first six days (Nov 25–30): an
+item that was theirs on day 1 and gone by Nov 30 could not have been seen. There was
+one. With GitHub's exact assignment history the page now shows ~6 planned: the same
+five rows plus #13188, which was theirs on day 1 and reassigned on Nov 30 (outcome:
+handed off). Not finished stays 3 and planned work finished stays 40%, because a
+handed-off item counts on neither side.
 
 ## Findings
 
@@ -158,13 +162,12 @@ be checked, that held in 284 of 286 cases. Who was assigned during an unobserved
 stretch is taken from the nearest snapshot, or from the moment the item was first moved
 to In Progress.
 
-Today 51 of the 67 person-sprints carry `~` on their plan numbers, and 161 of 408
-planned rows are tagged. Most of that is assignment history: until the sync has
-fetched the issues' assigned/unassigned events, assignment is only known from daily
-snapshots. After the full re-sync the tags on rows should mostly go, and the numbers
-for 7.1–7.3 and 7.5–7.7 will move again, toward the truth. Sprints 7.1–7.3 and 7.5–7.7
-keep their sprint-level `~` permanently: what the Sprint field said on days nobody
-recorded cannot be recovered in full. 7.4 and 7.8 onward are fully observed.
+Before the re-sync, with assignment known only from daily snapshots, 51 of the 67
+person-sprints carried `~` on their plan numbers and 161 of 408 planned rows were
+tagged. After it, with exact assignment history, 45 of 409 rows are tagged and no item
+is left unplaceable. 49 person-sprints still carry the sprint-level `~`: sprints
+7.1–7.3 and 7.5–7.7 keep it permanently, because what the Sprint field said on days
+nobody recorded cannot be recovered in full. 7.4 and 7.8 onward are fully observed.
 
 ## How this was verified
 
@@ -185,10 +188,12 @@ recorded cannot be recovered in full. 7.4 and 7.8 onward are fully observed.
   reconstructed sprints shown without `~`, a missing timestamp file degrading silently,
   double-counting across boards, and three sync robustness gaps. Each is fixed and
   pinned by a test in `sync/tests/metrics.test.js` or `sync/tests/test_sync.py`.
-- Not verified: GitHub itself. Unauthenticated API access was unavailable from the audit
-  environment, so "truth" here means every sync ever committed to this repository.
-- Not yet run live: the new assigned/unassigned query. It is isolated; if GitHub rejects
-  it or rate-limits it, the sync succeeds with a warning and uses the daily snapshots.
+- Not verified: the boards on GitHub directly. "Truth" here means every sync ever
+  committed to this repository, plus (after the re-sync) GitHub's own assigned /
+  unassigned events for every issue.
+- The new assigned/unassigned query had not run live when this was written. It has now;
+  see the next section. It stays isolated: if GitHub ever rejects or rate-limits it,
+  the sync succeeds with a warning and uses the daily snapshots.
 
 ## Known limits
 
@@ -201,14 +206,36 @@ recorded cannot be recovered in full. 7.4 and 7.8 onward are fully observed.
   else is recorded, was wrong in 17 of the 127 cases where it could be checked. Rows
   that rest on it are tagged. On the rebuilt data that is 3 rows.
 
-## What you need to do
+## After the full re-sync (2026-12-16, 18:27 UTC)
 
-1. `git pull`, then commit and push these changes (code, `data/snapshot_times.json`,
-   workflow). The data on GitHub is untouched until the next sync.
-2. Admin → *Full re-sync*. That run rebuilds the history with exact times and fetches
-   the assignment events. Until then the page runs the new definitions on the old,
-   day-granular data, marks every plan number `~`, and says why.
-3. Look at the Actions tab. The sync commits arrive between 2 and 22 hours after the
-   10:00 UTC schedule, later each week, and stopped entirely for 24 days in November.
-   The run history was not visible from the audit, so the cause is unknown.
-4. Decide on finding 0, and check finding 12.
+The changes were pushed and a full re-sync ran on the new code (workflow run 74, 428
+seconds, 224 API calls).
+
+- **The assignment query worked first time.** 2,434 of 2,435 items have exact assignee
+  history from GitHub's events, replayed and matched against today's assignees. The
+  one exception is a draft item, which has no events.
+- **All 46 snapshots have exact times.** No warnings other than the known ones: the
+  November hole, and `HHS/smarter-grants-management` unreadable (finding 12).
+- **The `~` did its job.** After the re-sync the plan rows of 36 ended person-sprints
+  differ from the snapshot-based version, nearly all because of the exact assignment
+  history. Every one of them had been marked `~`. None of the person-sprints shown
+  without `~` changed.
+- **Re-verified on the live data:** the independent recomputation (now replaying
+  GitHub's assignment events itself) agrees on all 80 person-sprints, 409 planned rows
+  and 287 completions; 3,505 invariant checks hold; 2,418 card-versus-table checks on
+  the rendered page, 0 failures.
+
+**Why no sync ran Nov 7–29.** The schedule did fire every day. The runs failed: the
+ones sampled (Nov 7 and Nov 23–27) all failed, and on Nov 7 the fetch step died within
+a second. The last success was Nov 6, thirty days after the first sync on Oct 7, which
+is what a 30-day access token expiring looks like. The token itself cannot be seen
+from outside. Separately, the scheduled runs start between about 4 and 22 hours after
+the 10:00 UTC cron time, which is why the sync times wander.
+
+## Still open
+
+1. Check the expiry date of the `GH_PROJECTS_TOKEN` secret. If the token created on
+   Nov 30 is also a 30-day token, the sync will start failing again around Dec 30, and
+   the only signs are GitHub's failure emails and the amber "Synced N ago" dot.
+2. Finding 0: the repository is public.
+3. Finding 12: `HHS/smarter-grants-management` is unreadable to the sync token.
