@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-16T18:27:35.532078Z",
-  "last_success_at": "2026-12-16T18:27:35.532078Z",
-  "duration_s": 427.9,
+  "generated_at": "2026-12-16T19:54:51.582243Z",
+  "last_success_at": "2026-12-16T19:54:51.582243Z",
+  "duration_s": 263.1,
   "snapshot_date": "2026-12-16",
   "snapshot_count": 46,
   "first_snapshot": "2026-10-07",
@@ -188,7 +188,7 @@
     },
     {
       "date": "2026-12-16",
-      "at": "2026-12-16T18:20:27Z"
+      "at": "2026-12-16T19:50:28Z"
     }
   ],
   "gaps": [
@@ -209,21 +209,19 @@
     "7.8": "2026-12-09T06:16:00Z"
   },
   "sprint_times_exact": 46,
-  "assignee_history_exact": 2434,
-  "graphql_calls": 224,
-  "graphql_cost": 326,
-  "rate_remaining": 4536,
-  "items": 2435,
+  "assignee_history_exact": 2270,
+  "graphql_calls": 105,
+  "graphql_cost": 203,
+  "rate_remaining": 4845,
+  "items": 2271,
   "prs": 636,
-  "history_events": 11585,
-  "timeline_items": 2386,
+  "history_events": 10866,
+  "timeline_items": 2270,
   "warnings": [
     "project 13: items from repos not in settings (PRs there are not synced): ['HHS/grants-product-and-delivery', 'HHS/simpler-grants-protocol']",
-    "project 84: items from repos not in settings (PRs there are not synced): ['HHS/simpler-grants-gov']",
-    "repository HHS/smarter-grants-management could not be read (renamed, private, or the token lacks access): its pull requests and reviews are missing from every count",
     "no sync between 2026-11-06 and 2026-11-30 (24.2 days): sprint and assignee changes in that stretch are reconstructed, not observed"
   ],
   "repository": "btabaska/reports-dashboard",
-  "run_id": "49870482864",
+  "run_id": "49889346407",
   "schema_version": 2
 }
