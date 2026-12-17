@@ -373,6 +373,34 @@ assert.strictEqual(fresh.overall.sprints, 0);
 assert.strictEqual(fresh.overall.perSprint, null);
 assert.strictEqual(fresh.overall.finishRate, null);
 assert.strictEqual(fresh.trailingAvgItems, null);
+// (l) the average engineer: the mean of the people, never one of them
+const base = m2.baseline;
+assert.strictEqual(base.login, M.BASELINE);
+assert.ok(!m2.people.some((p) => p.login === M.BASELINE), "the baseline is not on the roster");
+const b77 = base.perSprint["7.7"];
+assert.strictEqual(b77.people, 2);
+assert.strictEqual(b77.completedCount, (r77.completedCount + k77.completedCount) / 2, "mean of what each person's page shows");
+assert.strictEqual(b77.completedPoints, (r77.completedPoints + k77.completedPoints) / 2, "the shared item J9 counts for both, as on their pages");
+assert.strictEqual(b77.plannedCount, (r77.plannedCount + k77.plannedCount) / 2);
+assert.strictEqual(b77.finishRate, (r77.finishedCount + k77.finishedCount) / (r77.liveCount + k77.liveCount), "pooled, not the mean of the two percentages");
+assert.strictEqual(b77.reviewsCount, 1, "My gave two reviews, Kk none");
+assert.strictEqual(b77.cycleSample, r77.cycleSample + k77.cycleSample);
+assert.deepStrictEqual(base.overall.sprintKeys, ["7.6", "7.7"], "ended sprints only");
+assert.strictEqual(base.overall.perSprint.completedCount, (base.perSprint["7.6"].completedCount + b77.completedCount) / 2, "the mean of its own sprint rows");
+assert.strictEqual(base.perSprint["7.8"].isCurrent, true);
+// someone who joined on day 4 of 7.7 is not part of that sprint's baseline (and is not measured against it)
+const lateKk = M.compute(latest2, { people: [roster2.people[0], { name: "Kk", login: "kk", since: "2026-11-28", active: true }] }, settings, NOW2, NOW2);
+assert.deepStrictEqual(lateKk.baseline.perSprint["7.7"].logins, ["My"]);
+assert.strictEqual(lateKk.baseline.perSprint["7.7"].completedCount, lateKk.people[0].perSprint["7.7"].completedCount);
+assert.strictEqual(lateKk.people[1].perSprint["7.7"].full, false);
+assert.strictEqual(lateKk.baseline.perSprint["7.8"].people, 2, "from the next sprint on they are in it");
+// an inactive roster entry is left out, and an empty roster still computes
+assert.strictEqual(M.compute(latest2, { people: [roster2.people[0], { name: "Kk", login: "kk", active: false }] }, settings, NOW2, NOW2).baseline.perSprint["7.7"].people, 1);
+const none = M.compute(latest2, { people: [] }, settings, NOW2, NOW2).baseline;
+assert.strictEqual(none.perSprint["7.7"].people, 0);
+assert.strictEqual(none.overall.sprints, 0);
+assert.strictEqual(none.overall.perSprint, null);
+checkInvariants(lateKk, "late joiner baseline");
 // (i) working time
 const ck = M.makeClock("America/New_York", ["2026-11-26"]);
 const wh = (a, b) => ck.workingMs(Date.parse(a), Date.parse(b)) / M.HOUR;

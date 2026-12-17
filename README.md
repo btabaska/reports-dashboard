@@ -187,6 +187,18 @@ tests fail if a card and its table can ever disagree (`sync/tests/invariants.js`
   Total and an Average row; below it are *Right now*, the plan for the sprint in
   progress, and what the previous sprint delivered. The Trailing record's *Avg /
   sprint* column uses the same sprints.
+* **Average engineer** (the first entry in the People view's person picker) – not a
+  person but a baseline: the mean of the engineers on the roster. For one sprint it is
+  the mean over those who were on the team from that sprint's first day; someone who
+  joined later is listed next to it but is not part of it. Counts and points are means
+  of what each person's own page shows, so a shared item counts for each assignee.
+  *Planned work finished* is pooled over those engineers, and cycle time and review
+  turnaround are medians over all of their items and answered requests. Under the
+  *Average* chip it is the mean of the ended sprints' baselines, built from its own
+  sprint-by-sprint table the way a person's average is. Below the cards a table sets
+  each engineer against the baseline with ▲ or ▼; green and amber mark the better and
+  the worse side, and *Planned* is neither. There is no "right now", plan or work list
+  for it, and it does not appear in the Overview, the Trailing record or the CSV.
 * **Team totals** count each item once. Per-person numbers credit every assignee in
   full, so they sum to more than the team total when work is shared.
 * **Flags** – *Quiet* (no PRs opened/merged, reviews, or status changes on their

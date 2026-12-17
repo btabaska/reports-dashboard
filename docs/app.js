@@ -219,7 +219,7 @@
     state.model = Metrics.compute(state.latest, state.roster, state.settings);
     const m = state.model;
     if (!state.sprintKey || !m.sprints.some((s) => s.key === state.sprintKey)) state.sprintKey = m.currentSprint ? m.currentSprint.key : (m.sprints[m.sprints.length - 1] || {}).key;
-    if (!state.person || !m.people.some((p) => p.login === state.person)) state.person = (m.people.find((p) => p.active) || m.people[0] || {}).login || null;
+    if (!state.person || !(state.person === Metrics.BASELINE || m.people.some((p) => p.login === state.person))) state.person = (m.people.find((p) => p.active) || m.people[0] || {}).login || null;
   }
 
   // ------------------------------------------------------------------ render
@@ -461,7 +461,7 @@
       <div class="card">
         <div class="row spread">
           <div class="row">
-            <select id="personSelect">${m.people.map((x) => `<option value="${esc(x.login)}" ${x.login === p.login ? "selected" : ""}>${esc(x.name)}${x.active ? "" : " (inactive)"}</option>`).join("")}</select>
+            ${personPicker(m, p.login)}
             <span class="muted">@${esc(p.login)} ${p.projects.map(projBadge).join(" ")}${p.since ? ` · on team since ${esc(fmt.date(p.since))}` : ""}${p.notes ? ` · ${esc(p.notes)}` : ""}</span>
           </div>
           <div class="row"><span class="small muted">Last activity ${esc(p.current.lastActivity ? fmt.date(p.current.lastActivity) : "never")}</span>${flagsHtml(p.flags, true)}</div>
@@ -565,6 +565,7 @@
 
   function renderPerson() {
     const m = state.model, key = state.sprintKey;
+    if (state.person === Metrics.BASELINE) return state.avg ? renderBaselineAverage(m) : renderBaselineSprint(m, key);
     const p = m.people.find((x) => x.login === state.person) || m.people[0];
     if (!p) { $("#view-person").innerHTML = `<div class="card"><p class="empty">No people on the roster. Add them in Admin.</p></div>`; return; }
     if (state.avg) return renderPersonAverage(m, p);
@@ -642,7 +643,7 @@
       const r = p.perSprint[k], s = m.sprints.find((x) => x.key === k);
       return `<tr class="inactive"><td class="nowrap"><a href="#" data-sprint="${esc(k)}" title="Open this sprint">${esc(sprintLabel(k))}</a> <span class="faint small">${esc(fmt.date(s.start))}–${esc(fmt.date(s.end))} · joined ${esc(fmt.date(p.since))}, not averaged</span></td>${num(r.completedCount)}${num(esc(fmt.num(r.completedPoints)))}${num(r.plannedCount)}${num(esc(fmt.num(r.plannedPoints)))}${num(r.finishedCount)}${num(r.notFinishedCount)}${rateCell(r)}${num(r.prsMerged.length)}${num(r.reviewsCount)}${num(esc(fmt.days(r.cycleMedianDays)))}</tr>`;
     });
-    const note = o.approxPlan ? `<div class="notice quality"><b>~ means not fully observed.</b> ${esc(o.approxSprints.length === n ? "Every sprint" : `${o.approxSprints.length} of the ${n} sprints`)} in this average (${esc(o.approxSprints.join(", "))}) ${o.approxSprints.length === 1 ? "was" : "were"} not fully observed, so the plan numbers built from ${o.approxSprints.length === 1 ? "it" : "them"} carry a ~ too. Open a sprint to see why.${o.approxCompleted ? "" : " Completed, PR, review and cycle-time numbers rest on direct observation."}</div>` : "";
+    const note = o.approxPlan ? `<div class="notice quality"><b>~ means not fully observed.</b> ${esc(o.approxSprints.length === n ? "Every sprint" : `${o.approxSprints.length} of the ${n} sprints`)} in this average (${esc(o.approxSprints.join(", "))}) ${o.approxSprints.length === 1 || o.approxSprints.length === n ? "was" : "were"} not fully observed, so the plan numbers built from ${o.approxSprints.length === 1 ? "it" : "them"} carry a ~ too. Open a sprint to see why.${o.approxCompleted ? "" : " Completed, PR, review and cycle-time numbers rest on direct observation."}</div>` : "";
     $("#view-person").innerHTML = `
       ${parts.header()}
       ${note}
@@ -668,6 +669,158 @@
       ${parts.footnote()}`;
     parts.wire();
     $$("[data-sprint]", $("#view-person")).forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); state.avg = false; state.sprintKey = el.dataset.sprint; render(); }));
+  }
+
+  // ------------------------------------------------------------------ the average engineer (baseline)
+  // Not a person: the mean of the people, computed in metrics.js (m.baseline). It is listed in the person
+  // picker so that the People view can show what an average engineer on the team delivers, and each
+  // engineer against that. There is no "right now", plan or work list for it, because nobody does that work.
+  const BASELINE = Metrics.BASELINE;
+  const personPicker = (m, selected) => `<select id="personSelect"><option value="${esc(BASELINE)}" ${selected === BASELINE ? "selected" : ""}>Average engineer (team baseline)</option>${m.people.map((x) => `<option value="${esc(x.login)}" ${x.login === selected ? "selected" : ""}>${esc(x.name)}${x.active ? "" : " (inactive)"}</option>`).join("")}</select>`;
+  // ▲ / ▼ against the baseline. `better`: +1 when more is better, -1 when less is better, 0 when neither.
+  const versus = (v, base, better, show) => {
+    if (v == null || base == null) return "";
+    if (show(v) === show(base)) return ` <span class="vs" title="at the baseline (${esc(show(base))})">=</span>`;
+    const up = v > base, good = better === 0 ? "" : (up ? better > 0 : better < 0) ? "good" : "bad";
+    return ` <span class="vs ${good}" title="${up ? "above" : "below"} the baseline of ${esc(show(base))}">${up ? "▲" : "▼"}</span>`;
+  };
+  // the columns in which each engineer is set against the baseline: [heading, value from a row, better, format, plan number?]
+  const VS_COLS = (ended) => [
+    ["Completed", (x) => x.completedCount, 1, (v) => fmt.num(v), false],
+    ["Pts", (x) => x.completedPoints, 1, (v) => fmt.num(v), false],
+    ["Planned", (x) => x.plannedCount, 0, (v) => fmt.num(v), true],
+    ["Finished", (x) => x.finishedCount, 1, (v) => fmt.num(v), true],
+    ended ? ["Not finished", (x) => x.notFinishedCount, -1, (v) => fmt.num(v), true] : ["Still open", (x) => x.openCount, 0, (v) => fmt.num(v), false],
+    ["Plan finished", (x) => x.finishRate, 1, (v) => fmt.pct(v), true],
+    ["PRs merged", (x) => x.prsMerged, 1, (v) => fmt.num(v), false],
+    ["Reviews", (x) => x.reviewsCount, 1, (v) => fmt.num(v), false],
+    ["Cycle", (x) => x.cycleMedianDays, -1, (v) => fmt.days(v), false],
+  ];
+  // rows: [{ login, name, values (same shape as base), approxPlan, note }]; a row with a note is shown but not compared
+  function versusTable(title, cols, base, baseLabel, rows) {
+    const cell = (c, x, cmp, tilde) => { const v = c[1](x); return `<td class="num">${v == null ? "—" : `${tilde}${esc(c[3](v))}`}${cmp ? versus(v, c[1](base), c[2], c[3]) : ""}</td>`; };
+    return `<div class="card" style="margin-top:14px">
+        <div class="section-title">${esc(title)} (${rows.length}) <span class="faint" style="text-transform:none;font-weight:400">▲ above the baseline · ▼ below · green and amber mark the better and the worse side · planned is neither</span></div>
+        <div class="tbl-wrap"><table><thead><tr><th>Engineer</th>${cols.map((c) => `<th class="num">${esc(c[0])}</th>`).join("")}</tr></thead>
+        <tbody id="vsBase"><tr class="sum"><td>${esc(baseLabel)}</td>${cols.map((c) => cell(c, base, false, c[4] ? approxMark(base.approxPlan) : "")).join("")}</tr></tbody>
+        <tbody id="vsRows">${rows.map((r) => `<tr class="${r.note ? "inactive" : ""}" data-login="${esc(r.login)}"><td class="nowrap"><a href="#" data-pick="${esc(r.login)}" title="Open this person">${esc(r.name)}</a>${r.tail ? ` <span class="faint small">${esc(r.tail)}</span>` : ""}${r.note ? ` <span class="faint small">${esc(r.note)}</span>` : ""}</td>${r.values ? cols.map((c) => cell(c, r.values, !r.note, c[4] ? approxMark(r.approxPlan) : "")).join("") : cols.map(() => `<td class="num">—</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+        <p class="faint small" style="margin:8px 0 0">An arrow says which side of the baseline a number is on, nothing more: a sprint on one hard ticket, a sprint of reviews and a sprint with a week of leave all sit below it for different reasons. Click a name to open that person.</p>
+      </div>`;
+  }
+  const baselineHeader = (m, sub) => `
+      <div class="card">
+        <div class="row spread">
+          <div class="row">${personPicker(m, BASELINE)}<span class="muted">not a person · ${esc(sub)}</span></div>
+          <div class="row"><span class="small muted">a baseline to read the people against</span></div>
+        </div>
+      </div>`;
+  const baselineEmpty = () => `<div class="card" style="margin-top:14px"><p class="empty" style="margin:0">Right now, Planned for, Completed in, PRs merged and Reviews given are left out here: the average engineer is a calculation, and no work is its own to list.</p></div>`;
+  function baselineWire(m) {
+    const B = m.baseline;
+    $("#personSelect").addEventListener("change", (e) => { state.person = e.target.value; render(); });
+    $$("[data-pick]", $("#view-person")).forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); state.person = el.dataset.pick; render(); }));
+    $$("[data-sprint]", $("#view-person")).forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); state.avg = false; state.sprintKey = el.dataset.sprint; render(); }));
+    const labels = m.sprints.map((s) => sprintLabel(s.key));
+    const val = (pick) => m.sprints.map((s) => (B.perSprint[s.key].people ? pick(B.perSprint[s.key]) : null));
+    chart($("#chPerson"), {
+      data: {
+        labels,
+        datasets: [
+          { type: "bar", label: "Planned pts", data: val((b) => b.plannedPoints), backgroundColor: "rgba(37,99,235,.3)", yAxisID: "y" },
+          { type: "bar", label: "Completed pts", data: val((b) => b.completedPoints), backgroundColor: "#475569", yAxisID: "y" },
+          { type: "line", label: "Items completed", data: val((b) => b.completedCount), borderColor: "#16a34a", backgroundColor: "#16a34a", yAxisID: "y2", cubicInterpolationMode: "monotone" },
+          { type: "line", label: "Reviews given", data: val((b) => b.reviewsCount), borderColor: "#f59e0b", backgroundColor: "#f59e0b", yAxisID: "y2", cubicInterpolationMode: "monotone", borderDash: [4, 3] },
+        ],
+      },
+      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, title: { display: true, text: "points per engineer" } }, y2: { beginAtZero: true, position: "right", grid: { drawOnChartArea: false }, title: { display: true, text: "count per engineer" } } }, plugins: { legend: { position: "bottom" } } },
+    });
+  }
+  const trendCardBaseline = () => `<div class="card"><h2>Trend across sprints <span class="faint small">per engineer</span></h2><div class="chart-wrap"><canvas id="chPerson"></canvas></div></div>`;
+
+  // one sprint: the mean of the engineers who were on the team for all of it, and each of them against it
+  function renderBaselineSprint(m, key) {
+    const b = m.baseline.perSprint[key], sprint = m.sprints.find((s) => s.key === key);
+    const isCurrent = !!m.currentSprint && key === m.currentSprint.key;
+    const tilde = approxMark(b.approxPlan), ctilde = approxMark(b.approxCompleted);
+    const n = b.people, eng = `${n} engineer${n === 1 ? "" : "s"}`;
+    const kpis = n ? [
+      { v: `${ctilde}${fmt.num(b.completedCount)}`, s: `${fmt.num(b.completedPoints)} pts`, l: "Completed per engineer", d: `${b.completedCredits} completion${b.completedCredits === 1 ? "" : "s"} among ${eng}`, t: "The mean of each engineer's Completed. A shared item counts for each of its assignees, as it does on their own pages." },
+      { v: `${tilde}${fmt.num(b.plannedCount)}`, s: `${fmt.num(b.plannedPoints)} pts`, l: isCurrent ? "Planned per engineer this sprint" : "Planned per engineer", d: `${fmt.num(b.plannedAtStart)} from day 1 · ${fmt.num(b.plannedCount - b.plannedAtStart)} picked up later` },
+      isCurrent
+        ? { v: fmt.num(b.openCount), s: `${fmt.num(b.openPoints)} pts`, l: "Planned, still open per engineer", d: "" }
+        : { v: `${tilde}${fmt.num(b.notFinishedCount)}`, s: `${fmt.num(b.notFinishedPoints)} pts`, l: "Not finished per engineer", d: `${fmt.num(b.carriedCount)} carried over` },
+      { v: `${tilde}${fmt.pct(b.finishRate)}`, l: isCurrent ? "Planned work finished so far" : "Planned work finished", d: b.liveCount ? `${fmt.num(b.finishedCount)} of ${fmt.num(b.liveCount)} planned items · ${fmt.num(b.finishedPoints)} of ${fmt.num(b.livePoints)} pts` : "nothing planned", t: "Pooled over the engineers: everything they finished ÷ everything they planned and kept. Not the average of their percentages." },
+      { v: fmt.num(b.prsMerged), l: "PRs merged per engineer", d: `${fmt.num(b.prsOpened)} opened` },
+      { v: fmt.num(b.reviewsCount), l: "Reviews given per engineer", d: `on ${fmt.num(b.reviewedPrCount)} PRs · ${fmt.num(b.changesRequested)} changes requested` },
+      { v: fmt.days(b.cycleMedianDays), l: "Median cycle time", d: b.completedCredits ? `working days, In Progress → Done · ${b.cycleSample} of ${b.completedCredits} completions` : "nothing completed", t: "The median over every item these engineers completed in the sprint." },
+      { v: fmt.hours(b.reviewTurnaroundMedianH), l: "Review turnaround", d: b.reviewTurnaroundSample ? `median of ${b.reviewTurnaroundSample} requested review${b.reviewTurnaroundSample === 1 ? "" : "s"} · working days` : "no requested reviews answered", t: "The median over every review request these engineers answered in the sprint." },
+    ] : [];
+    const flat = (r) => ({ completedCount: r.completedCount, completedPoints: r.completedPoints, plannedCount: r.plannedCount, finishedCount: r.finishedCount, notFinishedCount: r.notFinishedCount, openCount: r.openCount, finishRate: r.finishRate, prsMerged: Array.isArray(r.prsMerged) ? r.prsMerged.length : r.prsMerged, reviewsCount: r.reviewsCount, cycleMedianDays: r.cycleMedianDays, approxPlan: r.approxPlan });
+    const rows = m.people.filter((p) => p.active && p.perSprint[key].active).map((p) => { const r = p.perSprint[key]; return { login: p.login, name: p.name, values: flat(r), approxPlan: r.approxPlan, note: r.full ? "" : `joined ${fmt.date(p.since)} · not in the baseline` }; });
+    $("#view-person").innerHTML = `
+      ${baselineHeader(m, `the mean of the ${eng} who were on the team for the whole of ${sprintLabel(key)}`)}
+      ${qualityNote(key)}
+      <div class="grid cols-2" style="margin-top:14px">
+        <div class="card"><h2>${esc(sprintLabel(key))} <span class="faint small">${esc(fmt.date(sprint.start))} – ${esc(fmt.date(sprint.end))} · average of ${esc(eng)}</span>${isCurrent ? ' <span class="badge">in progress</span>' : ""}</h2>
+          ${n ? `<div class="kpis">${kpis.map(kpiHtml).join("")}</div>` : `<p class="empty">Nobody on the roster was on the team for the whole of this sprint.</p>`}
+        </div>
+        ${trendCardBaseline()}
+      </div>
+      ${n ? versusTable(`Each engineer against the baseline in ${sprintLabel(key)}`, VS_COLS(!isCurrent), flat(b), `Average engineer (${n})`, rows) : ""}
+      ${baselineEmpty()}
+      <p class="faint small" style="margin-top:12px">Days are calendar days in ${esc(m.timezone)}. Per-engineer numbers are means of what each person's own page shows for this sprint; a shared item counts for each of its assignees. Someone who joined after the sprint's first day is listed but is not part of the baseline.</p>`;
+    baselineWire(m);
+  }
+
+  // every ended sprint: the baseline sprint by sprint, their average, and each engineer's own average against it
+  function renderBaselineAverage(m) {
+    const B = m.baseline, o = B.overall, T = o.total, a = o.perSprint, n = o.sprints;
+    const tilde = approxMark(o.approxPlan), ctilde = approxMark(o.approxCompleted);
+    const range = n === 0 ? "" : n === 1 ? sprintLabel(o.sprintKeys[0]) : `Sprints ${o.sprintKeys[0]}–${o.sprintKeys[n - 1]}`;
+    const inN = `in ${n} sprint${n === 1 ? "" : "s"}`;
+    const kpis = n ? [
+      { v: `${ctilde}${fmt.num(a.completedCount)}`, s: `${fmt.num(a.completedPoints)} pts`, l: "Completed per engineer per sprint", d: `${fmt.num(T.completedCount)} items · ${fmt.num(T.completedPoints)} pts ${inN}` },
+      { v: `${tilde}${fmt.num(a.plannedCount)}`, s: `${fmt.num(a.plannedPoints)} pts`, l: "Planned per engineer per sprint", d: `${fmt.num(T.plannedCount)} planned · ${fmt.num(T.plannedPoints)} pts ${inN}` },
+      { v: `${tilde}${fmt.num(a.notFinishedCount)}`, s: `${fmt.num(a.notFinishedPoints)} pts`, l: "Not finished per engineer per sprint", d: `${fmt.num(T.notFinishedCount)} ${inN} · ${fmt.num(T.carriedCount)} carried over` },
+      { v: `${tilde}${fmt.pct(o.finishRate)}`, l: "Planned work finished", d: o.liveCount ? `${fmt.num(T.finishedCount)} of ${fmt.num(o.liveCount)} planned items · ${fmt.num(T.finishedPoints)} of ${fmt.num(o.livePoints)} pts` : "nothing planned", t: "Pooled over the sprints below: total finished ÷ total (finished + not finished)." },
+      { v: fmt.num(a.prsMerged), l: "PRs merged per engineer per sprint", d: `${fmt.num(T.prsMerged)} merged · ${fmt.num(T.prsOpened)} opened ${inN}` },
+      { v: fmt.num(a.reviewsCount), l: "Reviews given per engineer per sprint", d: `${fmt.num(T.reviewsCount)} ${inN} · ${fmt.num(T.changesRequested)} changes requested` },
+      { v: fmt.days(o.cycleMedianDays), l: "Median cycle time", d: o.completedCredits ? `working days, In Progress → Done · ${o.cycleSample} of ${o.completedCredits} completions` : "nothing completed", t: "The median over every item completed by the engineers in each sprint's baseline." },
+      { v: fmt.hours(o.reviewTurnaroundMedianH), l: "Review turnaround", d: o.reviewTurnaroundSample ? `median of ${o.reviewTurnaroundSample} requested review${o.reviewTurnaroundSample === 1 ? "" : "s"} · working days` : "no requested reviews answered" },
+    ] : [];
+    const num = (x) => `<td class="num">${x}</td>`;
+    const sprintRows = o.sprintKeys.map((k) => {
+      const b = B.perSprint[k], s = m.sprints.find((x) => x.key === k), t = approxMark(b.approxPlan);
+      return `<tr><td class="nowrap"><a href="#" data-sprint="${esc(k)}" title="Open this sprint">${esc(sprintLabel(k))}</a> <span class="faint small">${esc(fmt.date(s.start))}–${esc(fmt.date(s.end))}</span></td>${num(b.people)}${num(`${approxMark(b.approxCompleted)}${esc(fmt.num(b.completedCount))}`)}${num(esc(fmt.num(b.completedPoints)))}${num(`${t}${esc(fmt.num(b.plannedCount))}`)}${num(esc(fmt.num(b.plannedPoints)))}${num(`${t}${esc(fmt.num(b.finishedCount))}`)}${num(`${t}${esc(fmt.num(b.notFinishedCount))}`)}${num(`${t}${esc(fmt.pct(b.finishRate))}`)}${num(esc(fmt.num(b.prsMerged)))}${num(esc(fmt.num(b.reviewsCount)))}${num(esc(fmt.days(b.cycleMedianDays)))}</tr>`;
+    });
+    const totalRow = n ? `<tr class="sum"><td>Total</td>${num("")}${num(`${ctilde}${esc(fmt.num(T.completedCount))}`)}${num(esc(fmt.num(T.completedPoints)))}${num(`${tilde}${esc(fmt.num(T.plannedCount))}`)}${num(esc(fmt.num(T.plannedPoints)))}${num(`${tilde}${esc(fmt.num(T.finishedCount))}`)}${num(`${tilde}${esc(fmt.num(T.notFinishedCount))}`)}${num(`${tilde}${esc(fmt.pct(o.finishRate))}`)}${num(esc(fmt.num(T.prsMerged)))}${num(esc(fmt.num(T.reviewsCount)))}${num(esc(fmt.days(o.cycleMedianDays)))}</tr>
+      <tr class="sum"><td>Average per sprint</td>${num("")}${num(`${ctilde}${esc(fmt.num(a.completedCount))}`)}${num(esc(fmt.num(a.completedPoints)))}${num(`${tilde}${esc(fmt.num(a.plannedCount))}`)}${num(esc(fmt.num(a.plannedPoints)))}${num(`${tilde}${esc(fmt.num(a.finishedCount))}`)}${num(`${tilde}${esc(fmt.num(a.notFinishedCount))}`)}${num("")}${num(esc(fmt.num(a.prsMerged)))}${num(esc(fmt.num(a.reviewsCount)))}${num("")}</tr>` : "";
+    const note = o.approxPlan ? `<div class="notice quality"><b>~ means not fully observed.</b> ${esc(o.approxSprints.length === n ? "Every sprint" : `${o.approxSprints.length} of the ${n} sprints`)} in this baseline (${esc(o.approxSprints.join(", "))}) ${o.approxSprints.length === 1 || o.approxSprints.length === n ? "was" : "were"} not fully observed, so the plan numbers built from ${o.approxSprints.length === 1 ? "it" : "them"} carry a ~ too.${o.approxCompleted ? "" : " Completed, PR, review and cycle-time numbers rest on direct observation."}</div>` : "";
+    // each engineer's own per-sprint average (the numbers on their Average page) against the baseline's
+    const own = (p) => { const po = p.overall, pa = po.perSprint; return { completedCount: pa.completedCount, completedPoints: pa.completedPoints, plannedCount: pa.plannedCount, finishedCount: pa.finishedCount, notFinishedCount: pa.notFinishedCount, finishRate: po.finishRate, prsMerged: pa.prsMerged, reviewsCount: pa.reviewsCount, cycleMedianDays: po.cycleMedianDays }; };
+    const base = n ? { completedCount: a.completedCount, completedPoints: a.completedPoints, plannedCount: a.plannedCount, finishedCount: a.finishedCount, notFinishedCount: a.notFinishedCount, finishRate: o.finishRate, prsMerged: a.prsMerged, reviewsCount: a.reviewsCount, cycleMedianDays: o.cycleMedianDays, approxPlan: o.approxPlan } : null;
+    const rows = m.people.filter((p) => p.active).map((p) => (p.overall.sprints
+      ? { login: p.login, name: p.name, values: own(p), approxPlan: p.overall.approxPlan, note: "", tail: p.overall.sprints === n ? "" : `over ${p.overall.sprints} sprint${p.overall.sprints === 1 ? "" : "s"}` }
+      : { login: p.login, name: p.name, values: null, note: "no full sprint has ended yet" }));
+    $("#view-person").innerHTML = `
+      ${baselineHeader(m, "the mean of the engineers on the roster, sprint by sprint")}
+      ${note}
+      <div class="grid cols-2" style="margin-top:14px">
+        <div class="card"><h2>Average per engineer per sprint${n ? ` <span class="faint small">${esc(range)} · ${n} ended sprint${n === 1 ? "" : "s"}</span>` : ""}</h2>
+          ${n ? `<div class="kpis">${kpis.map(kpiHtml).join("")}</div>` : `<p class="empty">No sprint has ended yet, so there is nothing to average.</p>`}
+        </div>
+        ${trendCardBaseline()}
+      </div>
+      ${n ? `<div class="card" style="margin-top:14px">
+        <div class="section-title">Sprint by sprint (${n}) <span class="faint" style="text-transform:none;font-weight:400">the average engineer in each ended sprint · the sprint in progress is not included</span></div>
+        <div class="tbl-wrap"><table><thead><tr><th>Sprint</th><th class="num" title="Engineers on the team for the whole sprint">Engineers</th><th class="num">Completed</th><th class="num">Pts</th><th class="num">Planned</th><th class="num">Pts</th><th class="num">Finished</th><th class="num">Not finished</th><th class="num">Plan finished</th><th class="num">PRs merged</th><th class="num">Reviews</th><th class="num" title="Median working days, first In Progress to done">Cycle</th></tr></thead>
+        <tbody id="avgRows">${sprintRows.join("")}</tbody><tbody id="avgTotals">${totalRow}</tbody></table></div>
+        <p class="faint small" style="margin:8px 0 0">Each row is the mean of the engineers who were on the team for that whole sprint. The cards are the Total row divided by ${n}, except planned work finished (pooled over the rows) and the two medians (over every item and every answered request).</p>
+      </div>
+      ${versusTable("Each engineer's own average against the baseline", VS_COLS(true), base, "Average engineer", rows)}` : ""}
+      ${baselineEmpty()}
+      <p class="faint small" style="margin-top:12px">Days are calendar days in ${esc(m.timezone)}. Each engineer's row is their own Average page: the sprints they were on the team for from day one. Newer engineers are averaged over fewer sprints than the baseline, as their row says.</p>`;
+    baselineWire(m);
   }
 
   // ------------------------------------------------------------------ trailing record
@@ -791,6 +944,7 @@
             <li><b>Cycle time</b>: first Status → In Progress to completion, counting working days only (Monday–Friday in the dashboard's time zone, minus <code>holidays</code> in settings). Items that never passed through In Progress have none and are left out of the median (the card says how many were included).</li>
             <li><b>Reviews given</b>: reviews submitted on PRs they did not author, each submission counted. <b>Review turnaround</b>: from a request addressed to them personally until their first review after it, counting working days only; one sample per answered request. Team requests can't be attributed. PRs opened by bots (renovate, github-actions, dependabot) are left out of turnaround and of "waiting on their review" — their requests are automatic — but a review given on one still counts.</li>
             <li><b>Average</b> (People view): every ended sprint the person was on the team for from its first day, taken together. The sprint in progress, and a sprint they joined part-way through, are shown but not averaged. "Per sprint" cards are the total divided by the number of sprints; <b>Planned work finished</b> is pooled (total finished ÷ total finished + not finished), not an average of percentages; cycle time and review turnaround are medians over every item and every answered request. The sprint-by-sprint table under the cards shows what went in.</li>
+            <li><b>Average engineer</b> (first entry in the person picker): not a person but the mean of the engineers on the roster, to read the people against. For one sprint it is the mean of those who were on the team from that sprint's first day; someone who joined later is listed beside it but is not part of it. Counts are means of what each person's own page shows, so a shared item counts for each assignee; planned work finished is pooled; cycle time and turnaround are medians over all of those engineers' items and answered requests. Under <b>Average</b> it is the mean of the ended sprints' baselines. The table lists each engineer with ▲ or ▼ for the side of the baseline they are on; green and amber mark the better and worse side, and Planned is neither.</li>
             <li><b>Carry-over from …</b> (in the "Theirs since" column): one badge for each earlier sprint the ticket was carried out of, meaning it was in that sprint's plan and still not done when that sprint ended. Amber when it was this person's unfinished item in that sprint; grey when the ticket was carried over but belonged to someone else then. A ~ in the badge means that sprint's part of the history is reconstructed.</li>
             <li><b>Team totals</b> count each item once. Per-person numbers credit every assignee in full, so they add up to more than the team total when work is shared.</li>
             <li><b>Quiet</b>: no PRs opened/merged, reviews submitted, or status changes on their items in the last N working days (as of the last sync). Comments and commits are not synced, so a quiet flag is a prompt to look, not a verdict.</li>

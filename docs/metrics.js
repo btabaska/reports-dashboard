@@ -14,6 +14,7 @@
   const DEFAULT_TZ = "America/New_York";
   const DEFAULT_BOTS = ["github-actions", "renovate", "dependabot", "copilot-pull-request-reviewer", "copilot-swe-agent"];
   const UNKNOWN = "\u0000unknown";
+  const BASELINE = "~average-engineer";   // the synthetic "person"; "~" cannot occur in a GitHub handle
   const ts = (s) => (s ? Date.parse(s) : null);
   const lower = (s) => (s || "").toLowerCase();
   const sum = (arr, f) => arr.reduce((a, x) => a + (f ? f(x) : x), 0);
@@ -536,6 +537,7 @@
         const P = (arr) => sum(arr, (e) => pts(e.f.item));
         perSprint[s.key] = {
           key: s.key, isCurrent, active: activeInSprint(s), quality: sprintQuality[s.key],
+          full: sinceT == null || sinceT <= s.commit,   // on the team from this sprint's first day
           planned, plannedCount: planned.length, plannedPoints: P(planned),
           plannedAtStart: planned.filter((e) => e.how === "start").length, plannedAdded: planned.filter((e) => e.how === "added").length,
           inferredCount: planned.filter((e) => e.approx).length, uncertainCount: uncertain,
@@ -703,6 +705,61 @@
       const members = activeModels.filter((m) => m.team === name);
       return { name, members: members.map((m) => ({ login: m.login, name: m.name })), ...rollup(members) };
     });
+    // ---- the "average engineer": not a person, the mean of the people (the baseline in the People view).
+    // For one sprint it is the mean over the active roster members who were on the team from that sprint's
+    // first day, so someone who joined part-way through neither drags it down nor is measured against it
+    // unfairly. Counts and points are means of what each person's own page shows (a shared item counts for
+    // each assignee, as it does there). The finish rate is pooled across those people; the two medians are
+    // taken over all of their items and all of their answered review requests.
+    // Across sprints ("Average" chip) it is the mean of the ended sprints' baselines, built exactly like a
+    // person's average is built from their sprints, so the same table-to-card arithmetic applies.
+    const BASELINE_MEANS = ["completedCount", "completedPoints", "unpointedCompleted", "onPlanCount", "lateCount", "earlyCount", "unplannedCount",
+      "plannedCount", "plannedPoints", "plannedAtStart", "finishedCount", "finishedPoints", "notFinishedCount", "notFinishedPoints",
+      "openCount", "openPoints", "carriedCount", "droppedCount", "handedOffCount", "liveCount", "livePoints",
+      "reviewsCount", "reviewedPrCount", "changesRequested", "approvals"];
+    function baselineModel(members) {
+      const perSprint = {};
+      const rowsOf = (s) => members.map((m) => m.perSprint[s.key]).filter((r) => r.active && r.full);
+      for (const s of sprints) {
+        const rows = rowsOf(s), n = rows.length;
+        const mean = (pick) => (n ? sum(rows, pick) / n : 0);
+        const b = {
+          key: s.key, isCurrent: !!currentSprint && s.key === currentSprint.key, quality: sprintQuality[s.key],
+          people: n, logins: members.filter((m) => m.perSprint[s.key].active && m.perSprint[s.key].full).map((m) => m.login),
+        };
+        for (const k of BASELINE_MEANS) b[k] = mean((r) => r[k]);
+        b.prsMerged = mean((r) => r.prsMerged.length);
+        b.prsOpened = mean((r) => r.prsOpened.length);
+        const fin = sum(rows, (r) => r.finishedCount), live = sum(rows, (r) => r.liveCount);
+        b.finishRate = live ? fin / live : null;
+        const cyc = rows.flatMap((r) => r.cycleDaysList), tat = rows.flatMap((r) => r.reviewTurnaroundH);
+        b.cycleMedianDays = median(cyc); b.cycleSample = cyc.length; b.cycleDaysList = cyc;
+        b.reviewTurnaroundMedianH = median(tat); b.reviewTurnaroundSample = tat.length; b.reviewTurnaroundH = tat;
+        b.completedCredits = sum(rows, (r) => r.completedCount);
+        b.approxPlan = rows.some((r) => r.approxPlan); b.approxCompleted = rows.some((r) => r.approxCompleted);
+        perSprint[s.key] = b;
+      }
+      const ended = pastSprints.map((s) => perSprint[s.key]).filter((b) => b.people > 0);
+      const keys = [...BASELINE_MEANS, "prsMerged", "prsOpened"];
+      const totals = {};
+      for (const k of keys) totals[k] = sum(ended, (b) => b[k]);
+      const kept = totals.finishedCount + totals.notFinishedCount;
+      const cycleAll = ended.flatMap((b) => b.cycleDaysList), turnaroundAll = ended.flatMap((b) => b.reviewTurnaroundH);
+      const overall = {
+        sprintKeys: ended.map((b) => b.key), sprints: ended.length, total: totals, partialKeys: [],
+        perSprint: ended.length ? Object.fromEntries(keys.map((k) => [k, totals[k] / ended.length])) : null,
+        liveCount: kept, livePoints: totals.finishedPoints + totals.notFinishedPoints,
+        finishRate: kept ? totals.finishedCount / kept : null,
+        cycleMedianDays: median(cycleAll), cycleSample: cycleAll.length,
+        reviewTurnaroundMedianH: median(turnaroundAll), reviewTurnaroundSample: turnaroundAll.length,
+        completedCredits: sum(ended, (b) => b.completedCredits),
+        approxPlan: ended.some((b) => b.approxPlan), approxCompleted: ended.some((b) => b.approxCompleted),
+        approxSprints: ended.filter((b) => b.approxPlan).map((b) => b.key),
+      };
+      return { login: BASELINE, name: "Average engineer", synthetic: true, members: members.map((m) => m.login), perSprint, overall };
+    }
+    const baseline = baselineModel(activeModels);
+
     let progress = null;
     if (currentSprint) {
       const total = (currentSprint.t1 + 1 - currentSprint.t0) / DAY;
@@ -731,11 +788,11 @@
     const generatedAt = ts(meta.generated_at);
     const staleHours = generatedAt ? ((wallClockArg != null ? wallClockArg : Date.now()) - generatedAt) / HOUR : null;
     return {
-      now, timezone: clock.tz, sprints, sprintsAll, currentSprint, pastSprints, progress, people: models, team, teams, unrostered,
+      now, timezone: clock.tz, sprints, sprintsAll, currentSprint, pastSprints, progress, people: models, baseline, team, teams, unrostered,
       quality: { legacy, firstSnapshotAt, firstSnapshotDate: meta.first_snapshot || null, gaps, exactAssignees, sprints: sprintQuality },
       sync: { generatedAt, staleHours, stale: staleHours != null && staleHours > (F.stale_sync_hours || 36), meta },
     };
   }
 
-  return { compute, buildItemFacts, prFacts, median, compareKeys, workingDaysAgo, makeClock, botKey, lookup, DAY, HOUR };
+  return { compute, buildItemFacts, prFacts, median, compareKeys, workingDaysAgo, makeClock, botKey, lookup, BASELINE, DAY, HOUR };
 });

@@ -88,6 +88,33 @@ function checkInvariants(m, label) {
     for (const f of [...p.current.inFlight, ...p.current.blocked]) ok(!f.isDone && !f.isDropped && f.item.state !== "CLOSED", `${p.login} #${f.item.number} in flight but done/closed`);
     ok(p.current.wip === p.current.inFlight.length + p.current.blocked.length, `${p.login} wip`);
   }
+  // the average engineer: per sprint the mean of exactly the people it lists; across sprints, built from its own rows
+  const B = m.baseline;
+  ok(B && B.synthetic && !m.people.some((p) => p.login === B.login), "the baseline must not be one of the people");
+  for (const s of m.sprints) {
+    const b = B.perSprint[s.key], members = m.people.filter((p) => p.active && p.perSprint[s.key].active && p.perSprint[s.key].full);
+    const rows = members.map((p) => p.perSprint[s.key]), n = rows.length, at = `baseline ${s.key}`;
+    ok(b.people === n && b.logins.join() === members.map((p) => p.login).join(), `${at} is not over the people who were there for the whole sprint`);
+    const tot = (pick) => rows.reduce((a, r) => a + pick(r), 0);
+    for (const k of ["completedCount", "completedPoints", "plannedCount", "plannedPoints", "finishedCount", "finishedPoints", "notFinishedCount", "openCount", "liveCount", "carriedCount", "reviewsCount"])
+      ok(Math.abs(b[k] * n - tot((r) => r[k])) < 1e-6, `${at} ${k} is not the mean of its members`);
+    ok(Math.abs(b.prsMerged * n - tot((r) => r.prsMerged.length)) < 1e-6, `${at} PRs merged is not the mean of its members`);
+    const live = tot((r) => r.liveCount);
+    ok(live ? Math.abs(b.finishRate - tot((r) => r.finishedCount) / live) < 1e-12 : b.finishRate === null, `${at} finish rate is not pooled over its members`);
+    ok(b.cycleSample === tot((r) => r.cycleSample) && b.completedCredits === tot((r) => r.completedCount), `${at} sample sizes`);
+    ok(b.approxPlan === rows.some((r) => r.approxPlan) && b.approxCompleted === rows.some((r) => r.approxCompleted), `${at} shown as exact though a member's number is not`);
+  }
+  {
+    const o = B.overall, rows = o.sprintKeys.map((k) => B.perSprint[k]);
+    ok(o.sprintKeys.join() === m.pastSprints.filter((s) => B.perSprint[s.key].people > 0).map((s) => s.key).join(), "baseline average is not over the ended sprints");
+    for (const k of ["completedCount", "completedPoints", "plannedCount", "finishedCount", "notFinishedCount", "prsMerged", "reviewsCount"]) {
+      ok(Math.abs(o.total[k] - rows.reduce((a, b) => a + b[k], 0)) < 1e-9, `baseline average total ${k} is not the sum of its sprints`);
+      ok(o.sprints ? Math.abs(o.perSprint[k] - o.total[k] / o.sprints) < 1e-12 : o.perSprint === null, `baseline per-sprint ${k} is not total / sprints`);
+    }
+    const kept = o.total.finishedCount + o.total.notFinishedCount;
+    ok(kept ? Math.abs(o.finishRate - o.total.finishedCount / kept) < 1e-12 : o.finishRate === null, "baseline pooled finish rate");
+    ok(o.cycleSample === rows.reduce((a, b) => a + b.cycleSample, 0), "baseline cycle sample");
+  }
   // team totals count each item once and never exceed the sum of their members'
   for (const t of [m.team, ...m.teams]) for (const s of m.sprints) {
     const r = t.perSprint[s.key], at = `team ${t.name || "all"} ${s.key}`;
