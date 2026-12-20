@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-19T15:29:46.174026Z",
-  "last_success_at": "2026-12-19T15:29:46.174026Z",
-  "duration_s": 262.4,
-  "snapshot_date": "2026-12-19",
-  "snapshot_count": 49,
+  "generated_at": "2026-12-20T15:41:08.350581Z",
+  "last_success_at": "2026-12-20T15:41:08.350581Z",
+  "duration_s": 258.5,
+  "snapshot_date": "2026-12-20",
+  "snapshot_count": 50,
   "first_snapshot": "2026-10-07",
   "snapshots": [
     {
@@ -201,6 +201,10 @@
     {
       "date": "2026-12-19",
       "at": "2026-12-19T15:25:23Z"
+    },
+    {
+      "date": "2026-12-20",
+      "at": "2026-12-20T15:36:49Z"
     }
   ],
   "gaps": [
@@ -220,11 +224,11 @@
     "7.7": "2026-11-25T06:13:00Z",
     "7.8": "2026-12-09T06:16:00Z"
   },
-  "sprint_times_exact": 49,
+  "sprint_times_exact": 50,
   "assignee_history_exact": 2406,
-  "graphql_calls": 110,
-  "graphql_cost": 209,
-  "rate_remaining": 4832,
+  "graphql_calls": 106,
+  "graphql_cost": 205,
+  "rate_remaining": 4854,
   "items": 2407,
   "prs": 667,
   "history_events": 11552,
@@ -234,6 +238,6 @@
     "no sync between 2026-11-06 and 2026-11-30 (24.2 days): sprint and assignee changes in that stretch are reconstructed, not observed"
   ],
   "repository": "btabaska/reports-dashboard",
-  "run_id": "50504669595",
+  "run_id": "50644840025",
   "schema_version": 2
 }
