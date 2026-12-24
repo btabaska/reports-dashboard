@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-23T17:13:32.306748Z",
-  "last_success_at": "2026-12-23T17:13:32.306748Z",
-  "duration_s": 300.8,
-  "snapshot_date": "2026-12-23",
-  "snapshot_count": 53,
+  "generated_at": "2026-12-24T17:12:58.422024Z",
+  "last_success_at": "2026-12-24T17:12:58.422024Z",
+  "duration_s": 300.2,
+  "snapshot_date": "2026-12-24",
+  "snapshot_count": 54,
   "first_snapshot": "2026-10-07",
   "snapshots": [
     {
@@ -217,6 +217,10 @@
     {
       "date": "2026-12-23",
       "at": "2026-12-23T17:08:31Z"
+    },
+    {
+      "date": "2026-12-24",
+      "at": "2026-12-24T17:07:58Z"
     }
   ],
   "gaps": [
@@ -237,20 +241,20 @@
     "7.8": "2026-12-09T06:16:00Z",
     "7.9": "2026-12-23T06:12:00Z"
   },
-  "sprint_times_exact": 53,
-  "assignee_history_exact": 2484,
+  "sprint_times_exact": 54,
+  "assignee_history_exact": 2501,
   "graphql_calls": 116,
   "graphql_cost": 217,
-  "rate_remaining": 4943,
-  "items": 2485,
-  "prs": 707,
-  "history_events": 12144,
-  "timeline_items": 2484,
+  "rate_remaining": 4836,
+  "items": 2502,
+  "prs": 711,
+  "history_events": 12266,
+  "timeline_items": 2501,
   "warnings": [
     "project 13: items from repos not in settings (PRs there are not synced): ['HHS/grants-product-and-delivery', 'HHS/simpler-grants-protocol']",
     "no sync between 2026-11-06 and 2026-11-30 (24.2 days): sprint and assignee changes in that stretch are reconstructed, not observed"
   ],
   "repository": "btabaska/reports-dashboard",
-  "run_id": "51390328680",
+  "run_id": "51631247513",
   "schema_version": 2
 }
